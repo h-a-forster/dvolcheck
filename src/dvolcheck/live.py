@@ -36,7 +36,7 @@ def expiry_of(instrument: str) -> dt.datetime:
 
 class Recorder:
     def __init__(self, client: Client, out: Path, start: dt.datetime, end: dt.datetime,
-                 currencies=("BTC", "ETH"), interval: float = 1.0, lookback: int = 10,
+                 currencies=("BTC", "ETH"), interval: float = 1.0, lookback: int = 60,
                  expiry_days=(0, 70), log_path: Path | None = None, clock=time.time,
                  backoff_max: float = 30.0):
         self.client, self.out, self.start, self.end = client, Path(out), start, end
