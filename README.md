@@ -2,9 +2,11 @@
 
 An independent, tested re-implementation of Deribit's published DVOL recipe, to measure how far it is
 from the published index, including the 07:00-08:00 UTC window that DVOL futures settle on.
-Design brief: `proj_ideas/research/dvolcheck-brief.md` in the owner's projects folder.
-
-Status: project skeleton plus the published-DVOL fetch. The recipe, replay and report are not written yet.
+Status: work in progress. Written so far: the published-DVOL fetch (`fetch-dvol`, `verify`), a live
+recorder for settlement windows (`record-live`), the recipe as exact pure functions
+(`src/dvolcheck/recipe.py`, tested against the methodology page's worked example) and one settlement check
+([results/settlement-2026-10-28.md](results/settlement-2026-10-28.md)). Not written yet: replaying the recipe
+on recorded quotes and the tracking-error report.
 
 ## Run
 
@@ -19,13 +21,17 @@ uv run --python 3.13 dvolcheck verify           # data/raw against data/MANIFEST
 `fetch-dvol` uses Deribit's public `get_volatility_index_data` (no key), at most 10 requests/s,
 and is resumable: rerun the same command after an interruption. Files land in
 `data/raw/<CUR>/r<res>/<period>.csv.gz` (not committed); `data/MANIFEST.json` (committed) lists
-each file's SHA-256, row count, first/last timestamp and fetch time. Progress log: `tmp/fetch-dvol.log`.
-See `dvolcheck fetch-dvol --help` for the date range options.
+each file's SHA-256, row count, expected row count, first/last timestamp and fetch time; `rows` below
+`expected_rows` marks a short period (missing seconds, a publication outage, or history that had already
+expired). Deribit keeps 1 s DVOL for only about 30 days, so rerun `fetch-dvol` every few weeks to extend the
+1 s record. Progress log: `tmp/fetch-dvol.log`. See `dvolcheck fetch-dvol --help` for the date range options.
 
 `dvolcheck record-live --start 2026-11-25T06:55 --end 2026-11-25T08:05 --out data/live/2026-11-25` records,
 once a second per stream, the published 1 s DVOL (BTC, ETH) and the best bid/ask, mark and mark IV of every
 option expiring within 70 days (public REST, no key). Each poll is one JSON line appended to
 `<out>/<stream>.ndjson`; failed polls back off and retry; progress goes to `<out>/record-live.log`.
+It exits non-zero if a stream dies. A restart is safe (it appends and resumes at the current time), so run
+it under a supervisor that restarts it on failure, e.g. a systemd service with `Restart=on-failure`.
 
 ## License
 

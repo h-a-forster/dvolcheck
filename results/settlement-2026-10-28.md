@@ -21,10 +21,10 @@ missing: 07:10:02, 07:26:01, 07:42:12, 07:57:54 UTC.
 | 4 s from 07:00:04, (07:00, 08:00], skip missing | 899 | 37.296752 | -0.000248 |
 
 **Result.** Every rule rounds to 37.297 at 3 decimals; none reproduces 37.2970 at 4 decimals (they give
-37.2968-37.2969). The gap, 0.0001-0.00025 vol points, is far below the published index's 0.01 rounding
-(brief: ±0.005 per point), so Deribit averaging unrounded internal DVOL values is not excluded (nor are other sampling or source differences), and
+37.2968-37.2969). The gap, 0.00009-0.00025 vol points, is far below the published index's 0.01 rounding
+(±0.005 per published point), so Deribit averaging unrounded internal DVOL values is not excluded (nor are other sampling or source differences), and
 this day cannot tell 1 s from 4 s sampling or the window's end convention apart. The settlement rule's
-sampling interval stays unverified (brief, section on DVOL futures).
+sampling interval stays unverified.
 
 Computed with `scripts/settlement_twap.py` over the CSV above. The 4 s (07:00, 08:00] row was corrected on 2026-11-21:
 the first version sampled from 07:00:01, not 07:00:04 (37.296841).

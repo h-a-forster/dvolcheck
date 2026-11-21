@@ -4,10 +4,9 @@ Every function is generic in its number type: pass `fractions.Fraction` for exac
 reference path) or `float` for speed. Nothing here rounds. Only `dvol_raw` takes a square root; with
 Fractions it uses `decimal` at `digits` significant digits.
 
-Ambiguity switches (brief section 1.1, corrections in dvol-tailbound-verified.md) are keyword
-parameters whose default is option (a):
+Points the methodology page leaves open (A1-A5) are keyword parameters whose default is option (a):
 - A2 tick for depth levels: `tick` (fixed 0.0005) or `tick_steps` (the instrument's tick_size_steps).
-- A3 delta cutoff: strict `<` by default (C2 settles it); `delta_inclusive=True` discards delta == cutoff;
+- A3 delta cutoff: strict `<` by default; `delta_inclusive=True` discards delta == cutoff;
   `abs_put_delta` compares |delta| for puts.
 - A4 day count: `year_fraction(..., day_count="seconds" | "minutes")`.
 - A5 expiry roll: `near_inclusive=True` makes an expiry exactly 30 days away the near one (page text).
@@ -58,7 +57,7 @@ def depth_price(book: Mapping | Iterable, side: str, *, depth_volume=DEPTH_VOLUM
     """VWAP of filling `depth_volume` over `depth_levels` tick-spaced levels from the best price.
 
     `book` is one side as {price: size} or (price, size) pairs. Levels count from the best price
-    (5 in total, as the page's text and worked example do, not 5 after the first: correction C3).
+    (5 in total, as the page's text and worked example do, not 5 after the first).
     Each level takes the resting size at exactly that price (0 if none); what is still missing after
     the last level is filled one tick further. Returns None for an empty side.
     """
@@ -160,7 +159,7 @@ def strike_prices(options: Mapping, fwd, *, delta_cutoff=DELTA_CUTOFF, delta_inc
 
     `options` maps strike -> {"C": (price, delta), "P": (price, delta)} (either side may be missing).
     Keeps calls at K >= cutoff and puts at K <= cutoff, drops those whose delta is below the cutoff
-    (strict by default, C2), and averages the call and put at the cutoff (or takes the survivor)."""
+    (strict by default, A3), and averages the call and put at the cutoff (or takes the survivor)."""
     cutoff = strike_cutoff(options, fwd)
     out = []
     for k in sorted(options):

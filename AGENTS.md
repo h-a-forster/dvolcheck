@@ -9,7 +9,7 @@
   periods ending before `--until` (default start of today UTC) are fetched, so finished files never change.
 - Never commit market data (`data/raw/`, `cache/`); commit only metadata such as the manifest. Tardis data is for internal research only.
 - Deribit politeness: at most 10 requests/s in total, generic User-Agent `dvolcheck/0.1`, backoff on 429/5xx, other 4xx fail loudly.
-
+  The limiter is per process: `fetch-dvol` and `record-live` running at once from one IP must split the 10/s via `--rate`.
 - `recipe.py` is number-generic: Fractions in give the exact reference path, so keep floats (and `int / int`) out of it; int strikes are coerced to Fraction in `widths`.
 
 ## Traps
@@ -17,6 +17,9 @@
   Lost days cannot be refetched; rerun `fetch-dvol` at least every few weeks to keep extending the 1 s record.
 - `get_volatility_index_data` returns at most 1000 rows, the latest ones before `end_timestamp`, and pages backwards via
   `continuation`. The fetcher asks for windows of <= 1000 points so one call per window suffices.
-- The series has gaps (missing seconds); do not assume 86400 rows a day. Live, the newest 1 s row lags the clock by about 9 s (homelab, 2026-11-21), so `record-live` re-asks for the last 60 s each poll.
+- The series has gaps (missing seconds); do not assume 86400 rows a day. Compare `rows` with `expected_rows` in the manifest.
+  Known outages: 2026-11-20 lacks ~100 min from 19:28 UTC, 2026-11-10 ~32 min from 09:01 (BTC and ETH); refetches 1 h and
+  11 days after the day returned identical files, so gaps are treated as final and 1 s days are fetched the next day.
+- Live, the newest 1 s row lags the clock by about 9 s (measured 2026-11-21), so `record-live` re-asks for the last 60 s each poll.
 - Published DVOL is rounded to 0.01 since 2025: a quantisation floor of ±0.005 vol points.
 - 2026-10-28 is a DVOL futures settlement day (delivery 37.297); its 1 s data is in `data/raw/BTC/r1/2026-10-28.csv.gz`.
