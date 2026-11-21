@@ -1,0 +1,20 @@
+# AGENTS.md
+
+## Verify
+- `uv run --python 3.13 pytest -q` (stub HTTP server, never the network).
+- `uv run --python 3.13 dvolcheck verify` exits non-zero if any file in `data/raw/` differs from `data/MANIFEST.json`.
+
+## Invariants
+- `data/MANIFEST.json` is the fetch state: a period listed there is done (file null = Deribit had no rows). Only whole
+  periods ending before `--until` (default start of today UTC) are fetched, so finished files never change.
+- Never commit market data (`data/raw/`, `cache/`); commit only metadata such as the manifest. Tardis data is for internal research only.
+- Deribit politeness: at most 10 requests/s in total, generic User-Agent `dvolcheck/0.1`, backoff on 429/5xx, other 4xx fail loudly.
+
+## Traps
+- Deribit keeps 1 s DVOL for only about 30 days (measured 2026-11-21: 2026-10-21 from about 02:10 UTC was the oldest).
+  Lost days cannot be refetched; rerun `fetch-dvol` at least every few weeks to keep extending the 1 s record.
+- `get_volatility_index_data` returns at most 1000 rows, the latest ones before `end_timestamp`, and pages backwards via
+  `continuation`. The fetcher asks for windows of <= 1000 points so one call per window suffices.
+- The series has gaps (missing seconds); do not assume 86400 rows a day.
+- Published DVOL is rounded to 0.01 since 2025: a quantisation floor of ±0.005 vol points.
+- 2026-10-28 is a DVOL futures settlement day (delivery 37.297); its 1 s data is in `data/raw/BTC/r1/2026-10-28.csv.gz`.

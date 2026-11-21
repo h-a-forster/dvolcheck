@@ -1,0 +1,21 @@
+[project]
+name = "dvolcheck"
+version = "0.1.0"
+description = "Independent re-implementation and tracking-error check of Deribit's DVOL index"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[project.scripts]
+dvolcheck = "dvolcheck.__main__:main"
+
+[dependency-groups]
+dev = ["pytest==9.0.1"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
