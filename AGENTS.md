@@ -15,6 +15,6 @@
   Lost days cannot be refetched; rerun `fetch-dvol` at least every few weeks to keep extending the 1 s record.
 - `get_volatility_index_data` returns at most 1000 rows, the latest ones before `end_timestamp`, and pages backwards via
   `continuation`. The fetcher asks for windows of <= 1000 points so one call per window suffices.
-- The series has gaps (missing seconds); do not assume 86400 rows a day.
+- The series has gaps (missing seconds); do not assume 86400 rows a day. Live, the newest 1 s row lags the clock by about 9 s (homelab, 2026-11-21), so `record-live` re-asks for the last 60 s each poll.
 - Published DVOL is rounded to 0.01 since 2025: a quantisation floor of ±0.005 vol points.
 - 2026-10-28 is a DVOL futures settlement day (delivery 37.297); its 1 s data is in `data/raw/BTC/r1/2026-10-28.csv.gz`.
