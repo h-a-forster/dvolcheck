@@ -102,6 +102,16 @@ class Manifest:
             os.replace(tmp, self.path)
 
 
+def _trim_to_last_newline(path: Path) -> None:
+    """Drop a partial trailing line so appended rows never merge with it."""
+    if not path.exists():
+        return
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        with open(path, "r+b") as f:
+            f.truncate(data.rfind(b"\n") + 1)
+
+
 class Fetcher:
     def __init__(self, client: Client, data_dir: Path, log_path: Path):
         self.client = client
@@ -136,6 +146,8 @@ class Fetcher:
         d = self.raw / currency / f"r{resolution}"
         d.mkdir(parents=True, exist_ok=True)
         part, done_path = d / f"{name}.part.csv", d / f"{name}.part.done"
+        for path in (part, done_path):  # a kill mid-write can leave a torn last line
+            _trim_to_last_newline(path)
         done = set()
         if done_path.exists():
             done = {int(x) for x in done_path.read_text().split()}

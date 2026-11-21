@@ -115,6 +115,11 @@ def test_resume_after_crash_skips_finished_pages(stub, tmp_path):
         Fetcher(client(stub, max_attempts=2), tmp_path, tmp_path / "log.txt").run(["BTC"], plan)
     done = (tmp_path / "raw/BTC/r1/2026-10-01.part.done").read_text().split()
     assert len(done) == 30
+    # a kill mid-page: half a row in the part file and half a window start in the done file
+    with open(tmp_path / "raw/BTC/r1/2026-10-01.part.csv", "a", encoding="utf-8") as f:
+        f.write("17593")
+    with open(tmp_path / "raw/BTC/r1/2026-10-01.part.done", "a", encoding="utf-8") as f:
+        f.write("1759")
     stub.fail_after = None
     before = len(stub.calls)
     Fetcher(client(stub), tmp_path, tmp_path / "log.txt").run(["BTC"], plan)
