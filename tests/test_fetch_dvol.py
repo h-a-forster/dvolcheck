@@ -13,7 +13,7 @@ import pytest
 
 from dvolcheck.__main__ import main
 from dvolcheck.deribit_rest import Client, DeribitError
-from dvolcheck.dvol import Fetcher, read_rows, verify
+from dvolcheck.dvol import Fetcher, Manifest, read_rows, verify
 
 UTC = dt.timezone.utc
 DAY0 = dt.datetime(2026, 10, 1, tzinfo=UTC)
@@ -101,6 +101,8 @@ def test_fetch_paginates_and_writes_manifest(stub, tmp_path):
     assert float(rows[5][4]) == value(int(rows[5][0]))
     assert d0["rows"] == len(full) and d0["first_ts"] == full[0] and d0["last_ts"] == full[-1]
     assert d0["expected_rows"] == 86400 and ent["BTC/r1/2026-10-02"]["expected_rows"] == 86400
+    # day 0 lacks its first hour (as a retention cut looks); day 1 only has inner gaps
+    assert d0["truncated"] and not ent["BTC/r1/2026-10-02"]["truncated"]
     assert 0 < ent["BTC/r3600/2026-10"]["rows"] < ent["BTC/r3600/2026-10"]["expected_rows"] == 31 * 24
     assert verify(tmp_path) == []
     # a finished run is not fetched again
@@ -157,3 +159,33 @@ def test_verify_fails_on_changed_file(stub, tmp_path, capsys):
     assert "sha256 mismatch" in capsys.readouterr().out
     with pytest.raises(RuntimeError, match="differs from the manifest"):  # never overwritten by a refetch
         Fetcher(client(stub), tmp_path, tmp_path / "log.txt").run(["BTC"], [(3600, DAY0, DAY0 + dt.timedelta(days=31))])
+
+
+def test_refuses_periods_not_yet_published(stub, tmp_path):
+    plan = [(1, DAY0, DAY0 + dt.timedelta(days=1))]
+    early = Fetcher(client(stub), tmp_path, tmp_path / "log.txt", clock=lambda: DAY0 + dt.timedelta(days=1, minutes=30))
+    with pytest.raises(ValueError, match="later than now"):
+        early.run(["BTC"], plan)
+    assert stub.calls == [] and not (tmp_path / "MANIFEST.json").exists()
+    Fetcher(client(stub), tmp_path, tmp_path / "log.txt", clock=lambda: DAY0 + dt.timedelta(days=1, hours=1)).run(["BTC"], plan)
+    assert verify(tmp_path) == []
+    tomorrow = (dt.datetime.now(UTC) + dt.timedelta(days=1)).date().isoformat()
+    with pytest.raises(SystemExit):
+        main(["fetch-dvol", "--until", tomorrow, "--data-dir", str(tmp_path), "--base-url", stub.url])
+
+
+def test_manifest_backfills_short_period_fields(tmp_path):
+    old = {"currency": "BTC", "resolution": 1, "rows": 78602, "fetched_at": "2026-11-21T03:06:25Z",
+           "first_ts": 1792548513000, "last_ts": 1792627199000}  # 2026-10-21 02:08:33 .. 23:59:59
+    entries = {"BTC/r1/2026-10-21": {**old, "period": "2026-10-21"},
+               "BTC/r1/2026-10-22": {**old, "period": "2026-10-22", "first_ts": 1792627200000,
+                                     "last_ts": 1792713599000},
+               "BTC/r60/2026-03-01": {"currency": "BTC", "resolution": 60, "period": "2026-03-01", "rows": 0,
+                                      "fetched_at": "2026-11-21T03:06:25Z", "file": None},
+               "BTC/r3600/2026-02": {**old, "resolution": 3600, "period": "2026-02", "first_ts": 1769904000000,
+                                     "last_ts": 1772319600000}}  # 2026-02-01 00:00 .. 02-28 23:00
+    (tmp_path / "MANIFEST.json").write_text(json.dumps({"entries": entries}))
+    m = Manifest(tmp_path)
+    got = {k: (e["expected_rows"], e["truncated"]) for k, e in m.entries.items()}
+    assert got == {"BTC/r1/2026-10-21": (86400, True), "BTC/r1/2026-10-22": (86400, False),
+                   "BTC/r60/2026-03-01": (1440, True), "BTC/r3600/2026-02": (28 * 24, False)}

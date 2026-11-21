@@ -16,6 +16,7 @@ Points the methodology page leaves open (A1-A5) are keyword parameters whose def
 from __future__ import annotations
 
 import decimal
+import math
 from fractions import Fraction
 from collections.abc import Iterable, Mapping, Sequence
 
@@ -27,6 +28,8 @@ TICK = Fraction("0.0005")
 # Deribit BTC options: tick 0.0001 below 0.005 BTC, 0.0005 from 0.005 up (A2 option b).
 BTC_TICK_STEPS: tuple[tuple[Fraction, Fraction], ...] = ((Fraction(0), Fraction("0.0001")),
                                                          (Fraction("0.005"), Fraction("0.0005")))
+# Smallest price increment of Deribit option books; depth levels are walked in whole units of it.
+PRICE_UNIT = Fraction("0.0001")
 MAX_SPREAD_BID_RATIO = Fraction("0.12")
 MAX_SPREAD_WIDTH = Fraction("0.03")
 MIN_SPREAD_WIDTH = Fraction("0.0025")
@@ -39,45 +42,70 @@ class RecipeError(ValueError):
 
 # --- step 2: depth price ---------------------------------------------------------------------------
 
-def _step(price, side: str, tick, tick_steps):
-    """Next level price one tick behind `price` (lower for bids, higher for asks)."""
-    if tick_steps is None:
-        t = tick
-    else:
-        steps = sorted(tick_steps)
-        if side == "bid":  # the tick of the region just below price
-            t = max((s for s in steps if s[0] < price), default=steps[0])[1]
-        else:  # the tick of the region price is in
-            t = max((s for s in steps if s[0] <= price), default=steps[0])[1]
-    return price - t if side == "bid" else price + t
+def _exact(x, name: str) -> Fraction:
+    if isinstance(x, float):
+        raise RecipeError(f"{name} must be exact (Fraction, int or str), not the float {x!r}")
+    return Fraction(x)
+
+
+def _to_units(price, unit: Fraction) -> int:
+    """`price` as a whole number of `unit`s; floats within 1e-6 unit of the grid are snapped onto it."""
+    q = price / unit
+    n = round(q)
+    if abs(q - n) > (0 if isinstance(q, Fraction) else 1e-6):
+        raise RecipeError(f"price {price} is not a multiple of {unit}")
+    return n
 
 
 def depth_price(book: Mapping | Iterable, side: str, *, depth_volume=DEPTH_VOLUME_BTC,
-                depth_levels: int = DEPTH_LEVELS, tick=TICK, tick_steps=None):
+                depth_levels: int = DEPTH_LEVELS, tick=TICK, tick_steps=None, price_unit=PRICE_UNIT):
     """VWAP of filling `depth_volume` over `depth_levels` tick-spaced levels from the best price.
 
     `book` is one side as {price: size} or (price, size) pairs. Levels count from the best price
     (5 in total, as the page's text and worked example do, not 5 after the first).
     Each level takes the resting size at exactly that price (0 if none); what is still missing after
     the last level is filled one tick further. Returns None for an empty side.
+
+    Levels are walked in whole `price_unit`s (the book's smallest price increment), so float books
+    find the same levels as exact ones; `tick`, `tick_steps` and `price_unit` must be exact numbers.
     """
     if side not in ("bid", "ask"):
         raise RecipeError(f"side must be 'bid' or 'ask', not {side!r}")
-    sizes = dict(book.items() if isinstance(book, Mapping) else book)
-    sizes = {p: s for p, s in sizes.items() if s > 0}
+    tick = _exact(tick, "tick")
+    steps = None if tick_steps is None else sorted((_exact(a, "tick_steps"), _exact(b, "tick_steps"))
+                                                   for a, b in tick_steps)
+    grid = [_exact(price_unit, "price_unit"), tick] + [x for st in steps or () for x in st if x]
+    unit = Fraction(math.gcd(*(g.numerator for g in grid)), math.lcm(*(g.denominator for g in grid)))
+    t_fixed = int(tick / unit)
+    steps_u = None if steps is None else [(int(a / unit), int(b / unit)) for a, b in steps]
+    sizes: dict[int, object] = {}
+    for p, s in (book.items() if isinstance(book, Mapping) else book):
+        if s > 0:
+            u = _to_units(p, unit)
+            sizes[u] = sizes.get(u, 0) + s
     if not sizes:
         return None
-    price = max(sizes) if side == "bid" else min(sizes)
+
+    def step(u: int) -> int:  # one tick behind u: the tick of the region just below a bid, or holding an ask
+        if steps_u is None:
+            t = t_fixed
+        elif side == "bid":
+            t = max((st for st in steps_u if st[0] < u), default=steps_u[0])[1]
+        else:
+            t = max((st for st in steps_u if st[0] <= u), default=steps_u[0])[1]
+        return u - t if side == "bid" else u + t
+
+    u = max(sizes) if side == "bid" else min(sizes)
     need = depth_volume
     cost = 0
     for _ in range(depth_levels):
-        take = min(sizes.get(price, 0), need)
-        cost += take * price
+        take = min(sizes.get(u, 0), need)
+        cost += take * u
         need -= take
         if need == 0:
-            return cost / depth_volume
-        price = _step(price, side, tick, tick_steps)
-    return (cost + need * price) / depth_volume
+            return cost * unit / depth_volume
+        u = step(u)
+    return (cost + need * u) * unit / depth_volume
 
 
 # --- step 3: wide spread ---------------------------------------------------------------------------

@@ -1,0 +1,43 @@
+# Deribit DVOL recipe as described on the methodology page last updated 2023-03-20 (BTC).
+# Decimal values are strings so that they parse exactly; `dvolcheck.book.load_config` turns them into
+# Fractions (reference path) or floats. A1-A5 mark the points the page leaves open; each is set to option (a).
+
+name = "v2023"
+
+[expiries]                 # step 1
+horizon_days = 30          # near: furthest expiry at most this far away; far: the next one
+near_inclusive = true      # A5: an expiry exactly 30 days away is the near one (page text)
+min_listed_seconds = 3600  # expiries listed less than an hour ago are skipped
+target_days = 30           # step 9: interpolation target
+
+[depth]                    # step 2
+volume = "2"               # DepthVolume, BTC
+levels = 5                 # counted from the best price
+tick = "0.0005"            # A2 (a): fixed tick between levels
+tick_mode = "fixed"        # A2: "fixed" uses `tick`; "steps" uses `tick_steps` (Deribit tick_size_steps)
+tick_steps = [["0", "0.0001"], ["0.005", "0.0005"]]
+price_unit = "0.0001"      # smallest price increment of the book
+
+[spread]                   # step 3: wide if ask - bid >= max(min(bid_ratio * bid, max_width), min_width)
+bid_ratio = "0.12"
+max_width = "0.03"
+min_width = "0.0025"
+
+[instrument_price]         # step 4
+trade_window_seconds = 60
+mark_delay_seconds = [60, 90]
+
+[forward]                  # step 5
+min_full_strikes = 2       # fewer strikes with both mids: use the caller's fallback (synthetic/future mark)
+
+[strikes]                  # step 6
+delta_cutoff = "0.05"
+delta_inclusive = false    # A3: false drops delta < cutoff, true drops delta <= cutoff
+abs_put_delta = true       # A3: compare |delta| for puts
+
+[time]                     # step 8
+day_count = "seconds"      # A4: "seconds" or "minutes"
+
+[smoothing]                # step 10
+ema_period = 240
+ema_form = "a"             # A1: "a", "b" or "c" (see recipe.ema)

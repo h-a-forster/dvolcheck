@@ -2,9 +2,10 @@
 
 Layout: data/raw/<CUR>/r<res>/<period>.csv.gz with columns timestamp_ms,open,high,low,close.
 A period is one UTC day (res 1 and 60) or one UTC month (res 3600). Only periods that end at or
-before `until` (default: start of today, UTC) are fetched, so every finished file is complete and
-never refetched. While a period is in progress its pages are appended to <period>.part.csv and the
-finished window starts to <period>.part.done; a rerun skips those windows.
+before `until` (default: start of today, UTC) and at least PUBLISH_LAG before now are fetched, so
+every finished file is as complete as Deribit's history allows and is never refetched. While a period
+is in progress its pages are appended to <period>.part.csv and the finished window starts to
+<period>.part.done; a rerun skips those windows.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ METHOD = "public/get_volatility_index_data"
 MAX_ROWS = 1000
 HEADER = ["timestamp_ms", "open", "high", "low", "close"]
 UTC = dt.timezone.utc
+# Live, the newest 1 s row lags the clock by about 9 s; refetches 1 h after a day returned identical files.
+PUBLISH_LAG = dt.timedelta(hours=1)
+EDGE_SLACK_MS = 60_000  # missing edge rows tolerated before a period counts as truncated (normal gaps)
 
 
 def _ms(t: dt.datetime) -> int:
@@ -52,6 +56,26 @@ def periods(resolution: int, since: dt.datetime, until: dt.datetime):
         while t + dt.timedelta(days=1) <= until:
             yield t.strftime("%Y-%m-%d"), _ms(t), _ms(t + dt.timedelta(days=1))
             t += dt.timedelta(days=1)
+
+
+def period_bounds(resolution: int, name: str) -> tuple[int, int]:
+    """(start_ms, end_ms) of the period called `name` ('YYYY-MM' at 3600 s, 'YYYY-MM-DD' otherwise)."""
+    if resolution == 3600:
+        t = dt.datetime.strptime(name, "%Y-%m").replace(tzinfo=UTC)
+        return _ms(t), _ms((t.replace(day=28) + dt.timedelta(days=4)).replace(day=1))
+    t = dt.datetime.strptime(name, "%Y-%m-%d").replace(tzinfo=UTC)
+    return _ms(t), _ms(t + dt.timedelta(days=1))
+
+
+def is_truncated(resolution: int, start_ms: int, end_ms: int, first_ts: int | None, last_ts: int | None) -> bool:
+    """True if rows are missing at an edge of [start, end): none at all, the first row more than
+    EDGE_SLACK after the start (history had expired, or the series begins mid-period) or the last row
+    more than EDGE_SLACK before the last slot (fetched before it was published). Gaps inside the period
+    are not truncation; they only show as `rows` below `expected_rows`."""
+    if first_ts is None or last_ts is None:
+        return True
+    slack = max(EDGE_SLACK_MS, resolution * 1000)
+    return first_ts - start_ms > slack or (end_ms - resolution * 1000) - last_ts > slack
 
 
 def windows(start_ms: int, end_ms: int, resolution: int):
@@ -83,19 +107,33 @@ class Manifest:
     """data/MANIFEST.json: one entry per period key '<CUR>/r<res>/<period>', file null when empty.
 
     `rows` below `expected_rows` (period length / resolution) marks a short period: missing seconds,
-    a publication outage, or history that had already expired when it was fetched (then `first_utc` is late).
+    a publication outage, or rows missing at an edge. `truncated` (see `is_truncated`) marks the last case:
+    history that had already expired when it was fetched, a series that starts mid-period, or a period
+    fetched before it was fully published. Entries written before these fields existed get them on load.
     """
 
     def __init__(self, data_dir: Path):
         self.path = data_dir / "MANIFEST.json"
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.entries: dict = {}
         if self.path.exists():
             self.entries = json.loads(self.path.read_text())["entries"]
+        for key, e in self.entries.items():
+            if "truncated" not in e:
+                res = e["resolution"]
+                start, end = period_bounds(res, e["period"])
+                head = {k: e[k] for k in ("currency", "resolution", "period", "rows")}
+                self.entries[key] = {**head, "expected_rows": (end - start) // (res * 1000),
+                                     "truncated": is_truncated(res, start, end, e.get("first_ts"), e.get("last_ts")),
+                                     **e}
 
     def put(self, key: str, entry: dict) -> None:
         with self.lock:
             self.entries[key] = entry
+            self.save()
+
+    def save(self) -> None:
+        with self.lock:
             doc = {
                 "source": f"Deribit {METHOD}",
                 "columns": HEADER,
@@ -117,8 +155,9 @@ def _trim_to_last_newline(path: Path) -> None:
 
 
 class Fetcher:
-    def __init__(self, client: Client, data_dir: Path, log_path: Path):
+    def __init__(self, client: Client, data_dir: Path, log_path: Path, *, clock=lambda: dt.datetime.now(UTC)):
         self.client = client
+        self.clock = clock
         self.data_dir = Path(data_dir)
         self.raw = self.data_dir / "raw"
         self.manifest = Manifest(self.data_dir)
@@ -178,17 +217,19 @@ class Fetcher:
                 df.write(f"{w0}\n")
                 df.flush()
                 os.fsync(df.fileno())
-        expected = (end_ms - start_ms) // (resolution * 1000)
-        self._finalize(key, d, name, part, done_path, currency, resolution, expected, calls)
+        self._finalize(key, d, name, part, done_path, currency, resolution, start_ms, end_ms, calls)
 
-    def _finalize(self, key, d, name, part, done_path, currency, resolution, expected, calls) -> None:
+    def _finalize(self, key, d, name, part, done_path, currency, resolution, start_ms, end_ms, calls) -> None:
         rows: dict[int, str] = {}
         with open(part, encoding="utf-8") as f:
             for line in f:
                 ts = int(line.split(",", 1)[0])
                 rows[ts] = line  # a page re-fetched after a crash overwrites its duplicate
         entry = {"currency": currency, "resolution": resolution, "period": name, "rows": len(rows),
-                 "expected_rows": expected, "fetched_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                 "expected_rows": (end_ms - start_ms) // (resolution * 1000),
+                 "truncated": is_truncated(resolution, start_ms, end_ms, min(rows, default=None),
+                                           max(rows, default=None)),
+                 "fetched_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if rows:
             out = d / f"{name}.csv.gz"
             tmp = d / f"{name}.csv.gz.tmp"
@@ -209,10 +250,16 @@ class Fetcher:
         self.manifest.put(key, entry)
         part.unlink()
         done_path.unlink()
-        self.log(f"{key} rows={len(rows)} calls={calls} total_calls={self.client.calls} retries={self.client.retries}")
+        self.log(f"{key} rows={len(rows)}{' TRUNCATED' if entry['truncated'] else ''} calls={calls} total_calls={self.client.calls} retries={self.client.retries}")
 
     def run(self, currencies, plan) -> None:
-        """plan: list of (resolution, since, until). One thread per currency; the rate limit is shared."""
+        """plan: list of (resolution, since, until). One thread per currency; the rate limit is shared.
+        Refuses an `until` later than now - PUBLISH_LAG: such a period would be frozen before Deribit has
+        published all of it."""
+        latest = self.clock() - PUBLISH_LAG
+        late = [until for _, _, until in plan if until > latest]
+        if late:
+            raise ValueError(f"until {max(late).isoformat()} is later than now - {PUBLISH_LAG} ({latest.isoformat()})")
 
         def one(cur):
             for res, since, until in plan:

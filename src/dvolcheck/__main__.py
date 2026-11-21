@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .deribit_rest import BASE_URL, Client
-from .dvol import Fetcher, verify
+from .dvol import PUBLISH_LAG, Fetcher, verify
 from .live import Recorder
 
 UTC = dt.timezone.utc
@@ -30,7 +30,8 @@ def main(argv=None) -> int:
     f = sub.add_parser("fetch-dvol", help="fetch published DVOL history (resumable)")
     f.add_argument("--currencies", default="BTC,ETH")
     f.add_argument("--resolutions", default="1,60,3600")
-    f.add_argument("--until", type=_date, help="UTC date, exclusive (default: start of today UTC)")
+    f.add_argument("--until", type=_date, help="UTC date, exclusive, at least 1 h ago (default: start of today UTC, "
+                   "or of yesterday in the first hour of the day)")
     f.add_argument("--since-1", type=_date, help="first day at 1 s (default: until - 32 days)")
     f.add_argument("--since-60", type=_date, default=_date("2026-03-01"))
     f.add_argument("--since-3600", type=_date, default=_date("2021-03-01"))
@@ -75,7 +76,10 @@ def main(argv=None) -> int:
 
     if not 0 < a.rate <= 10:
         ap.error("--rate must be in (0, 10]")
-    until = a.until or dt.datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    latest = dt.datetime.now(UTC) - PUBLISH_LAG
+    until = a.until or latest.replace(hour=0, minute=0, second=0, microsecond=0)
+    if until > latest:
+        ap.error(f"--until {until.date()} is not yet fully published (must be <= now - {PUBLISH_LAG})")
     since = {1: a.since_1 or until - dt.timedelta(days=32), 60: a.since_60, 3600: a.since_3600}
     resolutions = [int(r) for r in a.resolutions.split(",")]
     bad = [r for r in resolutions if r not in since]

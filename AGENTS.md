@@ -6,11 +6,12 @@
 
 ## Invariants
 - `data/MANIFEST.json` is the fetch state: a period listed there is done (file null = Deribit had no rows). Only whole
-  periods ending before `--until` (default start of today UTC) are fetched, so finished files never change.
+  periods ending before `--until` (default start of today UTC) and at least `PUBLISH_LAG` (1 h) ago are fetched, so
+  finished files never change. `truncated` marks rows missing at a period edge; such a period stays done (expired history cannot be refetched).
 - Never commit market data (`data/raw/`, `cache/`); commit only metadata such as the manifest. Tardis data is for internal research only.
 - Deribit politeness: at most 10 requests/s in total, generic User-Agent `dvolcheck/0.1`, backoff on 429/5xx, other 4xx fail loudly.
   The limiter is per process: `fetch-dvol` and `record-live` running at once from one IP must split the 10/s via `--rate`.
-- `recipe.py` is number-generic: Fractions in give the exact reference path, so keep floats (and `int / int`) out of it; int strikes are coerced to Fraction in `widths`.
+- `recipe.py`, `black.py` and `book.py` are number-generic: Fractions in give the exact reference path, so keep floats (and `int / int`) out of it; int strikes are coerced to Fraction in `widths`. Tick sizes stay exact on the float path too, and config decimals are TOML strings. `tests/test_book.py` checks the float path against the exact one to 1e-10.
 
 ## Traps
 - Deribit keeps 1 s DVOL for only about 30 days and 60 s for about 185 days (measured 2026-11-21: oldest 1 s row 2026-10-21 02:08:33 UTC, oldest 60 s row 2026-05-19 03:09 UTC; 3600 s goes back to launch, 2021-03-24).

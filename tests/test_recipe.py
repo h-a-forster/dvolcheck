@@ -6,7 +6,7 @@ from fractions import Fraction as F
 
 import pytest
 
-from dvolcheck import recipe as r
+from dvolcheck import black, recipe as r
 
 DAY = 86400
 
@@ -36,6 +36,20 @@ def test_depth_variants():
     assert r.depth_price(asks, "ask", tick_steps=r.BTC_TICK_STEPS) == F("0.00505")
 
 
+def test_depth_float_book_matches_exact():
+    """Float prices find the same levels as exact ones (walking by float subtraction misses them)."""
+    book = {F("0.0055"): F("0.5"), F("0.0050"): F("0.5"), F("0.0049"): F("0.5"), F("0.0048"): F("0.5")}
+    for side, b in (("bid", BIDS), ("bid", book), ("ask", ASKS), ("ask", book)):
+        for steps in (None, r.BTC_TICK_STEPS):
+            exact = r.depth_price(b, side, tick_steps=steps)
+            fl = r.depth_price({float(p): float(q) for p, q in b.items()}, side, depth_volume=2.0, tick_steps=steps)
+            assert fl == pytest.approx(float(exact), rel=1e-14)
+    with pytest.raises(r.RecipeError, match="not a multiple"):
+        r.depth_price({F("0.00015"): F(1)}, "bid")
+    with pytest.raises(r.RecipeError, match="exact"):
+        r.depth_price(BIDS, "bid", tick=0.0005)
+
+
 @pytest.mark.parametrize("bid, wide_ask, narrow_ask", [
     (F("0.1"), F("0.112"), F("0.1119")),      # 12% of bid
     (F("0.5"), F("0.53"), F("0.5299")),       # 0.03 cap
@@ -60,6 +74,31 @@ def test_forward_inverse_parity():
     fwd = F(101000)
     mids = {k: (F(1, 10) + max(0, 1 - k / fwd), F(1, 10) + max(0, k / fwd - 1)) for k in (90000, 100000, 110000)}
     assert r.forward(mids) == fwd
+
+
+def _black_chain(fwd, sigma, t, strikes):
+    return {k: {kind: (black.price(fwd, k, sigma, t, kind), black.delta(fwd, k, sigma, t, kind)) for kind in "CP"}
+            for k in strikes}
+
+
+def test_forward_on_black76_chain():
+    strikes = range(60000, 160001, 5000)
+    chain = _black_chain(F("101234.5"), F("0.6"), F(30, 365), strikes)
+    assert r.forward({k: (o["C"][0], o["P"][0]) for k, o in chain.items()}) == F("101234.5")
+    chain = _black_chain(101234.5, 0.6, 30 / 365, [float(k) for k in strikes])
+    assert r.forward({k: (o["C"][0], o["P"][0]) for k, o in chain.items()}) == pytest.approx(101234.5, rel=1e-12)
+
+
+def test_flat_vol_dense_grid_variance():
+    """With flat Black-76 vol and no delta cut the variance converges to sigma^2 at O(dK^2)."""
+    fwd, sigma, t = 101234.5, 0.6, 30 / 365
+    errors = []
+    for step in (500, 250):
+        chain = _black_chain(fwd, sigma, t, [float(k) for k in range(20000, 400001, step)])
+        prices, cutoff = r.strike_prices(chain, fwd, delta_cutoff=0)
+        errors.append(r.expiry_variance(prices, fwd, cutoff, t) / sigma ** 2 - 1)
+    assert 0 < errors[1] < 5e-5
+    assert errors[0] / errors[1] == pytest.approx(4, rel=0.05)
 
 
 def test_forward_tie_and_fallback():
