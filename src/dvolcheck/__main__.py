@@ -64,8 +64,7 @@ def main(argv=None) -> int:
                        currencies=a.currencies.split(","), interval=a.interval, expiry_days=(lo, hi),
                        log_path=a.log)
         signal.signal(signal.SIGTERM, lambda *_: rec.stop())
-        rec.run()
-        return 0
+        return 0 if rec.run() else 1
 
     if a.cmd == "verify":
         problems = verify(a.data_dir)

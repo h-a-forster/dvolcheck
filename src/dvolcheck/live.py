@@ -7,7 +7,9 @@ Streams, one thread each, polled every `interval` seconds:
   option expiring within `expiry_days` of the window start (the expiries the DVOL recipe can use).
 
 Each record is one JSON line appended to `<out>/<stream>.ndjson` and flushed as it arrives. A failed
-poll is logged and retried with exponential backoff; the recorder never stops before `end`.
+poll or write is logged and retried with exponential backoff; the recorder never stops before `end`. An
+option whose name can't be parsed is skipped (logged once). A stream that dies anyway is logged, stops the
+others and makes `run` return False, so the process exits non-zero and its service manager can restart it.
 """
 
 from __future__ import annotations
@@ -47,6 +49,8 @@ class Recorder:
         self.clock, self.backoff_max = clock, backoff_max
         self.counts: dict[str, int] = {}
         self.errors: dict[str, int] = {}
+        self.dead: list[str] = []
+        self._bad_names: set[str] = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -65,11 +69,30 @@ class Recorder:
 
     def _poll_options(self, cur: str, now_ms: int) -> dict:
         rows = self.client.get("public/get_book_summary_by_currency", {"currency": cur, "kind": "option"})
-        keep = [[o.get(k) for k in OPTION_FIELDS] for o in rows
-                if self.expiry_lo <= expiry_of(o["instrument_name"]) <= self.expiry_hi]
+        keep = []
+        for o in rows:
+            name = o.get("instrument_name")
+            try:
+                expiry = expiry_of(name)
+            except (AttributeError, IndexError, KeyError, ValueError):
+                if name not in self._bad_names:
+                    self._bad_names.add(name)
+                    self.log(f"options-{cur} skipping unparseable instrument {name!r}")
+                continue
+            if self.expiry_lo <= expiry <= self.expiry_hi:
+                keep.append([o.get(k) for k in OPTION_FIELDS])
         return {"fields": OPTION_FIELDS, "rows": keep}
 
     def _run_stream(self, name: str, poll, cur: str) -> None:
+        try:
+            self._stream(name, poll, cur)
+        except BaseException as e:  # noqa: BLE001 - a dead stream must be logged and end the run loudly
+            with self._lock:
+                self.dead.append(name)
+            self._stop.set()  # before logging, which can fail on the same disk
+            self.log(f"{name} died: {e!r}; stopping all streams")
+
+    def _stream(self, name: str, poll, cur: str) -> None:
         path = self.out / f"{name}.ndjson"
         failures = 0
         end_s = self.end.timestamp()
@@ -84,6 +107,9 @@ class Recorder:
                 t0 = self.clock()
                 try:
                     payload = poll(cur, int(t0 * 1000))
+                    rec = {"t_req_ms": int(t0 * 1000), "t_recv_ms": int(self.clock() * 1000), **payload}
+                    f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                    f.flush()
                 except Exception as e:  # noqa: BLE001 - a recorder must outlive any single failure
                     failures += 1
                     with self._lock:
@@ -95,16 +121,14 @@ class Recorder:
                 if failures:
                     self.log(f"{name} recovered after {failures} failure(s)")
                 failures = 0
-                rec = {"t_req_ms": int(t0 * 1000), "t_recv_ms": int(self.clock() * 1000), **payload}
-                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-                f.flush()
                 with self._lock:
                     self.counts[name] = self.counts.get(name, 0) + 1
                 next_t += self.interval
                 if next_t < self.clock() - self.interval:  # fell behind: skip ahead, don't burst
                     next_t = self.clock()
 
-    def run(self, progress_every: float = 60.0) -> dict[str, int]:
+    def run(self, progress_every: float = 60.0) -> bool:
+        """Record until `end` (or `stop`); False if a stream died."""
         self.out.mkdir(parents=True, exist_ok=True)
         self.log(f"start window {self.start.isoformat()} .. {self.end.isoformat()} currencies={self.currencies} "
                  f"interval={self.interval}s expiries {self.expiry_lo.date()}..{self.expiry_hi.date()} out={self.out}")
@@ -125,8 +149,9 @@ class Recorder:
             for t in threads:
                 t.join(timeout=5)
             self.log("interrupted")
-        self.log(f"done records={dict(sorted(self.counts.items()))} errors={dict(sorted(self.errors.items()))}")
-        return dict(self.counts)
+        dead = f" DEAD={self.dead}" if self.dead else ""
+        self.log(f"done records={dict(sorted(self.counts.items()))} errors={dict(sorted(self.errors.items()))}{dead}")
+        return not self.dead
 
     def stop(self) -> None:
         self._stop.set()
