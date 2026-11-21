@@ -11,7 +11,7 @@
 - Deribit politeness: at most 10 requests/s in total, generic User-Agent `dvolcheck/0.1`, backoff on 429/5xx, other 4xx fail loudly.
 
 ## Traps
-- Deribit keeps 1 s DVOL for only about 30 days (measured 2026-11-21: 2026-10-21 from about 02:10 UTC was the oldest).
+- Deribit keeps 1 s DVOL for only about 30 days and 60 s for about 185 days (measured 2026-11-21: oldest 1 s row 2026-10-21 02:08:33 UTC, oldest 60 s row 2026-05-19 03:09 UTC; 3600 s goes back to launch, 2021-03-24).
   Lost days cannot be refetched; rerun `fetch-dvol` at least every few weeks to keep extending the 1 s record.
 - `get_volatility_index_data` returns at most 1000 rows, the latest ones before `end_timestamp`, and pages backwards via
   `continuation`. The fetcher asks for windows of <= 1000 points so one call per window suffices.

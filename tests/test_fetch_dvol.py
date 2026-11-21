@@ -149,3 +149,5 @@ def test_verify_fails_on_changed_file(stub, tmp_path, capsys):
     p.write_bytes(gzip.compress(("\n".join(lines) + "\n").encode()))
     assert main(["verify", "--data-dir", str(tmp_path)]) == 1
     assert "sha256 mismatch" in capsys.readouterr().out
+    with pytest.raises(RuntimeError, match="differs from the manifest"):  # never overwritten by a refetch
+        Fetcher(client(stub), tmp_path, tmp_path / "log.txt").run(["BTC"], [(3600, DAY0, DAY0 + dt.timedelta(days=31))])

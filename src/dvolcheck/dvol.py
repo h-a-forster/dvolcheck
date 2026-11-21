@@ -124,7 +124,10 @@ class Fetcher:
         if e["file"] is None:
             return True
         p = self.raw / e["file"]
-        return p.exists() and sha256_file(p) == e["sha256"]
+        if not p.exists() or sha256_file(p) != e["sha256"]:
+            # 1 s history expires, so a refetch could silently replace a full file with a shorter one
+            raise RuntimeError(f"{p} is missing or differs from the manifest; restore it or delete its entry")
+        return True
 
     def fetch_period(self, currency: str, resolution: int, name: str, start_ms: int, end_ms: int) -> None:
         key = f"{currency}/r{resolution}/{name}"
