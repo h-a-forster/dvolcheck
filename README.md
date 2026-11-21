@@ -22,6 +22,11 @@ and is resumable: rerun the same command after an interruption. Files land in
 each file's SHA-256, row count, first/last timestamp and fetch time. Progress log: `tmp/fetch-dvol.log`.
 See `dvolcheck fetch-dvol --help` for the date range options.
 
+`dvolcheck record-live --start 2026-11-25T06:55 --end 2026-11-25T08:05 --out data/live/2026-11-25` records,
+once a second per stream, the published 1 s DVOL (BTC, ETH) and the best bid/ask, mark and mark IV of every
+option expiring within 70 days (public REST, no key). Each poll is one JSON line appended to
+`<out>/<stream>.ndjson`; failed polls back off and retry; progress goes to `<out>/record-live.log`.
+
 ## License
 
 MIT

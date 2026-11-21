@@ -1,20 +1,27 @@
-"""Command line: `dvolcheck fetch-dvol` and `dvolcheck verify`."""
+"""Command line: `dvolcheck fetch-dvol`, `dvolcheck verify` and `dvolcheck record-live`."""
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import signal
 import sys
 from pathlib import Path
 
 from .deribit_rest import BASE_URL, Client
 from .dvol import Fetcher, verify
+from .live import Recorder
 
 UTC = dt.timezone.utc
 
 
 def _date(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s).replace(tzinfo=UTC)
+
+
+def _instant(s: str) -> dt.datetime:
+    t = dt.datetime.fromisoformat(s)
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
 def main(argv=None) -> int:
@@ -33,7 +40,32 @@ def main(argv=None) -> int:
     f.add_argument("--base-url", default=BASE_URL)
     v = sub.add_parser("verify", help="check data/raw against data/MANIFEST.json")
     v.add_argument("--data-dir", type=Path, default=Path("data"))
+    r = sub.add_parser("record-live", help="record live DVOL and option quotes over a window (public REST)")
+    r.add_argument("--start", type=_instant, required=True, help="UTC instant, e.g. 2026-11-25T06:58")
+    r.add_argument("--end", type=_instant, required=True, help="UTC instant, exclusive")
+    r.add_argument("--currencies", default="BTC,ETH")
+    r.add_argument("--interval", type=float, default=1.0, help="seconds between polls per stream")
+    r.add_argument("--expiry-days", default="0,70", help="record options expiring within lo,hi days of --start")
+    r.add_argument("--out", type=Path, required=True, help="output folder (appended to, never overwritten)")
+    r.add_argument("--log", type=Path, help="progress log (default <out>/record-live.log)")
+    r.add_argument("--rate", type=float, default=8.0, help="requests per second, all streams (max 10)")
+    r.add_argument("--base-url", default=BASE_URL)
     a = ap.parse_args(argv)
+
+    if a.cmd == "record-live":
+        lo, hi = (float(x) for x in a.expiry_days.split(","))
+        if not a.start < a.end:
+            ap.error("--start must be before --end")
+        if not 0 < a.rate <= 10:
+            ap.error("--rate must be in (0, 10]")
+        if a.interval <= 0:
+            ap.error("--interval must be > 0")
+        rec = Recorder(Client(a.base_url, rate=a.rate, max_attempts=1, timeout=10.0), a.out, a.start, a.end,
+                       currencies=a.currencies.split(","), interval=a.interval, expiry_days=(lo, hi),
+                       log_path=a.log)
+        signal.signal(signal.SIGTERM, lambda *_: rec.stop())
+        rec.run()
+        return 0
 
     if a.cmd == "verify":
         problems = verify(a.data_dir)
