@@ -100,7 +100,8 @@ def test_fetch_paginates_and_writes_manifest(stub, tmp_path):
     assert [int(r[0]) for r in rows] == full
     assert float(rows[5][4]) == value(int(rows[5][0]))
     assert d0["rows"] == len(full) and d0["first_ts"] == full[0] and d0["last_ts"] == full[-1]
-    assert ent["BTC/r3600/2026-10"]["rows"] > 0
+    assert d0["expected_rows"] == 86400 and ent["BTC/r1/2026-10-02"]["expected_rows"] == 86400
+    assert 0 < ent["BTC/r3600/2026-10"]["rows"] < ent["BTC/r3600/2026-10"]["expected_rows"] == 31 * 24
     assert verify(tmp_path) == []
     # a finished run is not fetched again
     n = len(stub.calls)

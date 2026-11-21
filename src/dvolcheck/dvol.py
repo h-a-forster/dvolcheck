@@ -80,7 +80,11 @@ def read_rows(path: Path):
 
 
 class Manifest:
-    """data/MANIFEST.json: one entry per period key '<CUR>/r<res>/<period>', file null when empty."""
+    """data/MANIFEST.json: one entry per period key '<CUR>/r<res>/<period>', file null when empty.
+
+    `rows` below `expected_rows` (period length / resolution) marks a short period: missing seconds,
+    a publication outage, or history that had already expired when it was fetched (then `first_utc` is late).
+    """
 
     def __init__(self, data_dir: Path):
         self.path = data_dir / "MANIFEST.json"
@@ -174,16 +178,17 @@ class Fetcher:
                 df.write(f"{w0}\n")
                 df.flush()
                 os.fsync(df.fileno())
-        self._finalize(key, d, name, part, done_path, currency, resolution, calls)
+        expected = (end_ms - start_ms) // (resolution * 1000)
+        self._finalize(key, d, name, part, done_path, currency, resolution, expected, calls)
 
-    def _finalize(self, key, d, name, part, done_path, currency, resolution, calls) -> None:
+    def _finalize(self, key, d, name, part, done_path, currency, resolution, expected, calls) -> None:
         rows: dict[int, str] = {}
         with open(part, encoding="utf-8") as f:
             for line in f:
                 ts = int(line.split(",", 1)[0])
                 rows[ts] = line  # a page re-fetched after a crash overwrites its duplicate
         entry = {"currency": currency, "resolution": resolution, "period": name, "rows": len(rows),
-                 "fetched_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                 "expected_rows": expected, "fetched_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if rows:
             out = d / f"{name}.csv.gz"
             tmp = d / f"{name}.csv.gz.tmp"
