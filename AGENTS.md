@@ -19,8 +19,8 @@
 - `get_volatility_index_data` returns at most 1000 rows, the latest ones before `end_timestamp`, and pages backwards via
   `continuation`. The fetcher asks for windows of <= 1000 points so one call per window suffices.
 - The series has gaps (missing seconds); do not assume 86400 rows a day. Compare `rows` with `expected_rows` in the manifest.
-  Known outages: 2026-11-20 lacks ~100 min from 19:28 UTC, 2026-11-10 ~32 min from 09:01 (BTC and ETH); refetches 1 h and
+  Known outages: 2026-11-27 lacks ~28 min from 09:01 UTC, 2026-11-20 ~100 min from 19:28 UTC, 2026-11-10 ~32 min from 09:01 (BTC and ETH); refetches 1 h and
   11 days after the day returned identical files, so gaps are treated as final and 1 s days are fetched the next day.
 - Live, the newest 1 s row lags the clock by about 9 s (measured 2026-11-21), so `record-live` re-asks for the last 60 s each poll.
 - Published DVOL is rounded to 0.01 since 2025: a quantisation floor of ±0.005 vol points.
-- 2026-10-28 is a DVOL futures settlement day (delivery 37.297); its 1 s data is in `data/raw/BTC/r1/2026-10-28.csv.gz`.
+- 2026-10-28 (delivery 37.297) and 2026-11-25 (delivery 53.7496) are DVOL futures settlement days; 1 s data is in `data/raw/BTC/r1/{2026-10-28,2026-11-25}.csv.gz` and the 2026-11-25 live REST capture is in `data/live/2026-11-25/`.
