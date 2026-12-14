@@ -16,9 +16,10 @@ Points the methodology page leaves open (A1-A5) are keyword parameters whose def
 from __future__ import annotations
 
 import decimal
+import functools
 import math
-from fractions import Fraction
 from collections.abc import Iterable, Mapping, Sequence
+from fractions import Fraction
 
 SECONDS_PER_YEAR = 365 * 86400
 THIRTY_DAYS = 30 * 86400
@@ -26,8 +27,10 @@ DEPTH_VOLUME_BTC = Fraction(2)
 DEPTH_LEVELS = 5
 TICK = Fraction("0.0005")
 # Deribit BTC options: tick 0.0001 below 0.005 BTC, 0.0005 from 0.005 up (A2 option b).
-BTC_TICK_STEPS: tuple[tuple[Fraction, Fraction], ...] = ((Fraction(0), Fraction("0.0001")),
-                                                         (Fraction("0.005"), Fraction("0.0005")))
+BTC_TICK_STEPS: tuple[tuple[Fraction, Fraction], ...] = (
+    (Fraction(0), Fraction("0.0001")),
+    (Fraction("0.005"), Fraction("0.0005")),
+)
 # Smallest price increment of Deribit option books; depth levels are walked in whole units of it.
 PRICE_UNIT = Fraction("0.0001")
 MAX_SPREAD_BID_RATIO = Fraction("0.12")
@@ -41,6 +44,7 @@ class RecipeError(ValueError):
 
 
 # --- step 2: depth price ---------------------------------------------------------------------------
+
 
 def _exact(x, name: str) -> Fraction:
     if isinstance(x, float):
@@ -57,30 +61,64 @@ def _to_units(price, unit: Fraction) -> int:
     return n
 
 
-def depth_price(book: Mapping | Iterable, side: str, *, depth_volume=DEPTH_VOLUME_BTC,
-                depth_levels: int = DEPTH_LEVELS, tick=TICK, tick_steps=None, price_unit=PRICE_UNIT):
+@functools.lru_cache(maxsize=64)
+def _grid(price_unit: Fraction, tick: Fraction, steps: tuple[tuple[Fraction, Fraction], ...] | None):
+    if price_unit <= 0:
+        raise RecipeError(f"price_unit must be > 0, got {price_unit}")
+    if tick <= 0:
+        raise RecipeError(f"tick must be > 0, got {tick}")
+    if steps is not None:
+        if not steps:
+            raise RecipeError("tick_steps must be non-empty")
+        for thr, st_tick in steps:
+            if thr < 0 or st_tick <= 0:
+                raise RecipeError(f"invalid tick step ({thr}, {st_tick})")
+    grid = [price_unit, tick] + [x for st in steps or () for x in st if x]
+    unit = Fraction(math.gcd(*(g.numerator for g in grid)), math.lcm(*(g.denominator for g in grid)))
+    t_fixed = int(tick / unit)
+    steps_u = None if steps is None else tuple((int(a / unit), int(b / unit)) for a, b in steps)
+    return unit, t_fixed, steps_u
+
+
+def depth_price(
+    book: Mapping | Iterable,
+    side: str,
+    *,
+    depth_volume=DEPTH_VOLUME_BTC,
+    depth_levels: int = DEPTH_LEVELS,
+    tick=TICK,
+    tick_steps=None,
+    price_unit=PRICE_UNIT,
+):
     """VWAP of filling `depth_volume` over `depth_levels` tick-spaced levels from the best price.
 
     `book` is one side as {price: size} or (price, size) pairs. Levels count from the best price
     (5 in total, as the page's text and worked example do, not 5 after the first).
     Each level takes the resting size at exactly that price (0 if none); what is still missing after
-    the last level is filled one tick further. Returns None for an empty side.
+    the last level is filled one tick further (floored at 0 on the bid side). Returns None for an empty side.
 
     Levels are walked in whole `price_unit`s (the book's smallest price increment), so float books
     find the same levels as exact ones; `tick`, `tick_steps` and `price_unit` must be exact numbers.
     """
     if side not in ("bid", "ask"):
         raise RecipeError(f"side must be 'bid' or 'ask', not {side!r}")
+    if depth_volume <= 0:
+        raise RecipeError(f"depth_volume must be > 0, got {depth_volume}")
+    if depth_levels < 1:
+        raise RecipeError(f"depth_levels must be >= 1, got {depth_levels}")
     tick = _exact(tick, "tick")
-    steps = None if tick_steps is None else sorted((_exact(a, "tick_steps"), _exact(b, "tick_steps"))
-                                                   for a, b in tick_steps)
-    grid = [_exact(price_unit, "price_unit"), tick] + [x for st in steps or () for x in st if x]
-    unit = Fraction(math.gcd(*(g.numerator for g in grid)), math.lcm(*(g.denominator for g in grid)))
-    t_fixed = int(tick / unit)
-    steps_u = None if steps is None else [(int(a / unit), int(b / unit)) for a, b in steps]
+    price_unit = _exact(price_unit, "price_unit")
+    steps = (
+        None
+        if tick_steps is None
+        else tuple(sorted((_exact(a, "tick_steps"), _exact(b, "tick_steps")) for a, b in tick_steps))
+    )
+    unit, t_fixed, steps_u = _grid(price_unit, tick, steps)
     sizes: dict[int, object] = {}
-    for p, s in (book.items() if isinstance(book, Mapping) else book):
+    for p, s in book.items() if isinstance(book, Mapping) else book:
         if s > 0:
+            if p < 0:
+                raise RecipeError(f"negative book price {p}")
             u = _to_units(p, unit)
             sizes[u] = sizes.get(u, 0) + s
     if not sizes:
@@ -93,7 +131,7 @@ def depth_price(book: Mapping | Iterable, side: str, *, depth_volume=DEPTH_VOLUM
             t = max((st for st in steps_u if st[0] < u), default=steps_u[0])[1]
         else:
             t = max((st for st in steps_u if st[0] <= u), default=steps_u[0])[1]
-        return u - t if side == "bid" else u + t
+        return max(0, u - t) if side == "bid" else u + t
 
     u = max(sizes) if side == "bid" else min(sizes)
     need = depth_volume
@@ -110,8 +148,10 @@ def depth_price(book: Mapping | Iterable, side: str, *, depth_volume=DEPTH_VOLUM
 
 # --- step 3: wide spread ---------------------------------------------------------------------------
 
-def is_wide(depth_bid, depth_ask, *, bid_ratio=MAX_SPREAD_BID_RATIO, max_width=MAX_SPREAD_WIDTH,
-            min_width=MIN_SPREAD_WIDTH) -> bool:
+
+def is_wide(
+    depth_bid, depth_ask, *, bid_ratio=MAX_SPREAD_BID_RATIO, max_width=MAX_SPREAD_WIDTH, min_width=MIN_SPREAD_WIDTH
+) -> bool:
     return depth_ask - depth_bid >= max(min(bid_ratio * depth_bid, max_width), min_width)
 
 
@@ -128,8 +168,17 @@ def mid_depth_price(bids, asks, **depth_kwargs):
 
 # --- step 4: instrument price ----------------------------------------------------------------------
 
-def instrument_price(now, *, mid=None, trades: Sequence = (), marks: Sequence = (), current_mark=None,
-                     trade_window=60, mark_delay=(60, 90)):
+
+def instrument_price(
+    now,
+    *,
+    mid=None,
+    trades: Sequence = (),
+    marks: Sequence = (),
+    current_mark=None,
+    trade_window=60,
+    mark_delay=(60, 90),
+):
     """(price, source) by the page's order: mid depth, trade VWAP of the last minute, mark 60-90 s ago,
     current mark. `trades` are (timestamp_s, price, amount); `marks` are (timestamp_s, mark).
     Windows are inclusive at both ends; the latest mark inside the delay window is used."""
@@ -150,6 +199,7 @@ def instrument_price(now, *, mid=None, trades: Sequence = (), marks: Sequence = 
 
 # --- step 5: forward -------------------------------------------------------------------------------
 
+
 def forward(mids: Mapping, *, min_full_strikes: int = 2, fallback=None):
     """Forward from inverse put-call parity: StrikeMin / (1 - C + P), C and P mid depth prices in coin.
 
@@ -162,11 +212,18 @@ def forward(mids: Mapping, *, min_full_strikes: int = 2, fallback=None):
             raise RecipeError(f"{len(full)} full strikes < {min_full_strikes} and no fallback")
         return fallback
     best = min(abs(c - p) for c, p in full.values())
-    fwds = [k / (1 - c + p) for k, (c, p) in full.items() if abs(c - p) == best]
+    fwds = []
+    for k, (c, p) in full.items():
+        if abs(c - p) == best:
+            denom = 1 - c + p
+            if denom <= 0:
+                raise RecipeError(f"non-positive parity denominator 1 - C + P = {denom} at strike {k}")
+            fwds.append(k / denom)
     return sum(fwds) / len(fwds)
 
 
 # --- step 6: strikes -------------------------------------------------------------------------------
+
 
 def strike_cutoff(strikes: Iterable, fwd):
     """The strike equal to the forward or the closest one below it; error if all strikes are above."""
@@ -181,8 +238,7 @@ def delta_discarded(delta, *, cutoff=DELTA_CUTOFF, inclusive=False, absolute=Tru
     return d <= cutoff if inclusive else d < cutoff
 
 
-def strike_prices(options: Mapping, fwd, *, delta_cutoff=DELTA_CUTOFF, delta_inclusive=False,
-                  abs_put_delta=True):
+def strike_prices(options: Mapping, fwd, *, delta_cutoff=DELTA_CUTOFF, delta_inclusive=False, abs_put_delta=True):
     """[(K, StrikePrice)] sorted by K, and the cutoff strike.
 
     `options` maps strike -> {"C": (price, delta), "P": (price, delta)} (either side may be missing).
@@ -198,8 +254,9 @@ def strike_prices(options: Mapping, fwd, *, delta_cutoff=DELTA_CUTOFF, delta_inc
             if (kind == "C" and k < cutoff) or (kind == "P" and k > cutoff):
                 continue
             price, delta = options[k][kind]
-            if price is None or delta_discarded(delta, cutoff=delta_cutoff, inclusive=delta_inclusive,
-                                                absolute=abs_put_delta or kind == "C"):
+            if price is None or delta_discarded(
+                delta, cutoff=delta_cutoff, inclusive=delta_inclusive, absolute=abs_put_delta or kind == "C"
+            ):
                 continue
             kept.append(price)
         if kept:
@@ -209,13 +266,15 @@ def strike_prices(options: Mapping, fwd, *, delta_cutoff=DELTA_CUTOFF, delta_inc
 
 # --- steps 7-8: widths and variance ----------------------------------------------------------------
 
+
 def widths(strikes: Sequence) -> list:
     ks = [Fraction(k) if isinstance(k, int) else k for k in sorted(strikes)]  # int / 2 would be a float
     if len(ks) < 2:
         raise RecipeError("need at least 2 strikes for widths")
     n = len(ks)
-    return [ks[1] - ks[0] if i == 0 else ks[-1] - ks[-2] if i == n - 1 else (ks[i + 1] - ks[i - 1]) / 2
-            for i in range(n)]
+    return [
+        ks[1] - ks[0] if i == 0 else ks[-1] - ks[-2] if i == n - 1 else (ks[i + 1] - ks[i - 1]) / 2 for i in range(n)
+    ]
 
 
 def expiry_variance(prices: Sequence, fwd, cutoff, t):
@@ -224,7 +283,7 @@ def expiry_variance(prices: Sequence, fwd, cutoff, t):
         raise RecipeError(f"time to expiry {t} <= 0")
     prices = sorted(prices)
     ks = [k for k, _ in prices]
-    total = sum(p * w / (k * k) * fwd for (k, p), w in zip(prices, widths(ks)))
+    total = sum(p * w / (k * k) * fwd for (k, p), w in zip(prices, widths(ks), strict=True))
     return (2 * total - (fwd / cutoff - 1) ** 2) / t
 
 
@@ -239,8 +298,16 @@ def year_fraction(seconds, *, day_count: str = "seconds"):
 
 # --- step 1: expiries ------------------------------------------------------------------------------
 
-def select_expiries(now: int, expiries: Iterable[int], *, listed: Mapping | None = None,
-                    horizon: int = THIRTY_DAYS, min_age: int = 3600, near_inclusive: bool = True):
+
+def select_expiries(
+    now: int,
+    expiries: Iterable[int],
+    *,
+    listed: Mapping | None = None,
+    horizon: int = THIRTY_DAYS,
+    min_age: int = 3600,
+    near_inclusive: bool = True,
+):
     """(near, far) expiry timestamps (s). Near: furthest with <= 30 days to go (A5: `near_inclusive`
     False makes exactly 30 days far); far: closest beyond that. Expired expiries and those listed less
     than `min_age` s ago (per `listed`) are skipped. Either may be None."""
@@ -253,10 +320,13 @@ def select_expiries(now: int, expiries: Iterable[int], *, listed: Mapping | None
 
 # --- step 9: interpolation and DVOL.Raw ------------------------------------------------------------
 
+
 def interpolate(t1, v1, t2, v2, *, target=Fraction(30, 365)):
     """30-day annualised variance: (t1 V1 (t2 - T) + t2 V2 (T - t1)) / (t2 - t1) / T."""
     if not t1 < t2:
         raise RecipeError(f"need t1 < t2, got {t1}, {t2}")
+    if target <= 0:
+        raise RecipeError(f"target {target} <= 0")
     return (t1 * v1 * (t2 - target) + t2 * v2 * (target - t1)) / (t2 - t1) / target
 
 
@@ -268,31 +338,38 @@ def dvol_raw(variance, *, digits: int = 50):
         with decimal.localcontext() as ctx:
             ctx.prec = digits
             return 100 * (decimal.Decimal(variance.numerator) / decimal.Decimal(variance.denominator)).sqrt()
-    return 100 * variance ** 0.5
+    return 100 * variance**0.5
 
 
 # --- step 10: smoothing ----------------------------------------------------------------------------
 
-def ema(values: Sequence, *, period: int = 240, form: str = "a") -> list:
+
+def ema(values: Sequence, *, period: int = 240, form: str = "a", seed=None) -> list:
     """EMA of DVOL.Raw, one output per input (A1).
-    (a) recursive, alpha = 2/(period+1), seeded with the first value;
+    (a) recursive, alpha = 2/(period+1), seeded with `seed` (or the first value if seed is None);
     (b) weights (1-alpha)^i over the last `period` points (fewer at the start), renormalised;
     (c) recursive, alpha = 1/period."""
+    if period < 1:
+        raise RecipeError(f"period must be >= 1, got {period}")
     if form == "c":
         alpha = Fraction(1, period)
     elif form in ("a", "b"):
         alpha = Fraction(2, period + 1)
     else:
         raise RecipeError(f"form must be 'a', 'b' or 'c', not {form!r}")
-    if values and isinstance(values[0], float):
+    if form == "b" and seed is not None:
+        raise RecipeError("seed is only valid for recursive EMA forms 'a' and 'c'")
+    if (values and isinstance(values[0], float)) or isinstance(seed, float):
         alpha = float(alpha)
     out = []
     if form == "b":
         for i in range(len(values)):
-            window = values[max(0, i - period + 1): i + 1][::-1]
+            window = values[max(0, i - period + 1) : i + 1][::-1]
             w = [(1 - alpha) ** j for j in range(len(window))]
-            out.append(sum(x * wj for x, wj in zip(window, w)) / sum(w))
+            out.append(sum(x * wj for x, wj in zip(window, w, strict=True)) / sum(w))
         return out
+    prev = seed
     for x in values:
-        out.append(x if not out else out[-1] + alpha * (x - out[-1]))
+        prev = x if prev is None else prev + alpha * (x - prev)
+        out.append(prev)
     return out

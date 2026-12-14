@@ -6,13 +6,13 @@ from fractions import Fraction as F
 
 import pytest
 
-from dvolcheck import black, recipe as r
+from dvolcheck import black
+from dvolcheck import recipe as r
 
 DAY = 86400
 
 # The page's worked example (sizes in BTC, prices in BTC).
-BIDS = {F("0.1505"): F("0.1"), F("0.1495"): F("0.2"), F("0.1485"): F("1.0"),
-        F("0.1475"): F(0), F("0.1400"): F("0.5")}
+BIDS = {F("0.1505"): F("0.1"), F("0.1495"): F("0.2"), F("0.1485"): F("1.0"), F("0.1475"): F(0), F("0.1400"): F("0.5")}
 ASKS = {F("0.1600"): F("1.2"), F("0.1610"): F("1.0")}
 
 
@@ -50,11 +50,14 @@ def test_depth_float_book_matches_exact():
         r.depth_price(BIDS, "bid", tick=0.0005)
 
 
-@pytest.mark.parametrize("bid, wide_ask, narrow_ask", [
-    (F("0.1"), F("0.112"), F("0.1119")),      # 12% of bid
-    (F("0.5"), F("0.53"), F("0.5299")),       # 0.03 cap
-    (F("0.01"), F("0.0125"), F("0.0124")),    # 0.0025 floor
-])
+@pytest.mark.parametrize(
+    "bid, wide_ask, narrow_ask",
+    [
+        (F("0.1"), F("0.112"), F("0.1119")),  # 12% of bid
+        (F("0.5"), F("0.53"), F("0.5299")),  # 0.03 cap
+        (F("0.01"), F("0.0125"), F("0.0124")),  # 0.0025 floor
+    ],
+)
 def test_wide_spread_regimes(bid, wide_ask, narrow_ask):
     assert r.is_wide(bid, wide_ask)
     assert not r.is_wide(bid, narrow_ask)
@@ -77,8 +80,10 @@ def test_forward_inverse_parity():
 
 
 def _black_chain(fwd, sigma, t, strikes):
-    return {k: {kind: (black.price(fwd, k, sigma, t, kind), black.delta(fwd, k, sigma, t, kind)) for kind in "CP"}
-            for k in strikes}
+    return {
+        k: {kind: (black.price(fwd, k, sigma, t, kind), black.delta(fwd, k, sigma, t, kind)) for kind in "CP"}
+        for k in strikes
+    }
 
 
 def test_forward_on_black76_chain():
@@ -96,7 +101,7 @@ def test_flat_vol_dense_grid_variance():
     for step in (500, 250):
         chain = _black_chain(fwd, sigma, t, [float(k) for k in range(20000, 400001, step)])
         prices, cutoff = r.strike_prices(chain, fwd, delta_cutoff=0)
-        errors.append(r.expiry_variance(prices, fwd, cutoff, t) / sigma ** 2 - 1)
+        errors.append(r.expiry_variance(prices, fwd, cutoff, t) / sigma**2 - 1)
     assert 0 < errors[1] < 5e-5
     assert errors[0] / errors[1] == pytest.approx(4, rel=0.05)
 
@@ -142,8 +147,9 @@ def test_widths():
 
 
 def test_variance_four_strikes_by_hand():
-    opts = _opts([(90, F("0.3"), F("0.01")), (100, F("0.08"), F("0.03")),
-                  (110, F("0.04"), F("0.2")), (120, F("0.02"), F("0.3"))])
+    opts = _opts(
+        [(90, F("0.3"), F("0.01")), (100, F("0.08"), F("0.03")), (110, F("0.04"), F("0.2")), (120, F("0.02"), F("0.3"))]
+    )
     prices, cutoff = r.strike_prices(opts, F(105))
     # Widths are all 10; contributions price * 10 / K^2 * 105 worked by hand:
     hand = 2 * (F(7, 5400) + F(231, 40000) + F(21, 6050) + F(7, 4800)) - F(1, 20) ** 2
@@ -183,11 +189,43 @@ def test_ema_step_closed_forms():
     a = r.ema(x, form="a")
     b = r.ema(x, form="b")
     q = 1 - F(2, 241)
-    assert a[n] == 1 - q ** n
+    assert a[n] == 1 - q**n
     for i in (1, 100, 239):
-        assert b[i] == 1 - q ** i / sum(q ** j for j in range(i + 1))
+        assert b[i] == 1 - q**i / sum(q**j for j in range(i + 1))
     # once the 0 has left the 240-point window, (b) is exactly 1; (a) still lags by q^240 (~0.136)
-    assert b[240] == 1 and 1 - a[240] == q ** 240
+    assert b[240] == 1 and 1 - a[240] == q**240
     c = r.ema(x, form="c")
     assert c[n] == 1 - (1 - F(1, 240)) ** n
     assert r.ema([0.0, 1.0], form="a")[1] == pytest.approx(2 / 241)
+
+
+def test_depth_bid_floors_at_zero_and_validates_inputs():
+    # Deep OTM bid with unfilled volume cannot walk into negative option prices
+    thin = {F("0.0002"): F("0.5")}
+    assert r.depth_price(thin, "bid") == F("0.00005")  # 0.5 * 0.0002 / 2, rest at 0
+    assert r.depth_price(thin, "bid", tick_steps=r.BTC_TICK_STEPS) == F("0.00005")
+    assert r.depth_price({0.0002: 0.5}, "bid", depth_volume=2.0) == pytest.approx(0.00005, rel=1e-14)
+    with pytest.raises(r.RecipeError, match="depth_volume"):
+        r.depth_price(BIDS, "bid", depth_volume=0)
+    with pytest.raises(r.RecipeError, match="depth_levels"):
+        r.depth_price(BIDS, "bid", depth_levels=0)
+    with pytest.raises(r.RecipeError, match="negative"):
+        r.depth_price({F("-0.0005"): F(1)}, "bid")
+    with pytest.raises(r.RecipeError, match="tick"):
+        r.depth_price(BIDS, "bid", tick=F(0))
+
+
+def test_forward_interpolate_ema_edge_cases():
+    with pytest.raises(r.RecipeError, match="denominator"):
+        r.forward({100: (F("1.0"), F("0.0")), 110: (F("1.1"), F("0.0"))})
+    with pytest.raises(r.RecipeError, match="target"):
+        r.interpolate(F(1, 365), F("0.3"), F(31, 365), F("0.3"), target=F(0))
+    with pytest.raises(r.RecipeError, match="period"):
+        r.ema([F(50)], period=0)
+    with pytest.raises(r.RecipeError, match="seed"):
+        r.ema([F(50)], form="b", seed=F(49))
+    # Seeded recursive EMA applies one update at index 0 from the prior state
+    seeded = r.ema([F(60), F(60)], period=3, form="a", seed=F(50))
+    assert seeded == [F(55), F(115, 2)]
+    seeded_f = r.ema([60.0, 60.0], period=3, form="a", seed=50.0)
+    assert seeded_f == pytest.approx([55.0, 57.5])

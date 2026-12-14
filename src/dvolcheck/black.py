@@ -59,10 +59,14 @@ def _ncdf_decimal(x: D, digits: int) -> Fraction:
         return Fraction(D(1) / 2 + phi * total)
 
 
+_FLOAT_INT = (int, float)
+_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+
+
 def ncdf(x, *, digits: int = 50):
     """Standard normal CDF: float in, float out; Fraction or Decimal in, Fraction out."""
     if isinstance(x, float):
-        return 0.5 * math.erfc(-x / math.sqrt(2))
+        return 0.5 * math.erfc(-x * _INV_SQRT2)
     return _ncdf_decimal(_dec(x), digits)
 
 
@@ -70,10 +74,15 @@ def d1_d2(fwd, strike, sigma, t, *, digits: int = 50):
     """(d1, d2) = (ln(F/K) +- sigma^2 t / 2) / (sigma sqrt t). Floats, or Decimals at `digits` + 10 digits."""
     if not (fwd > 0 and strike > 0 and sigma > 0 and t > 0):
         raise ValueError(f"need F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
-    if all(isinstance(v, (int, float)) for v in (fwd, strike, sigma, t)):
+    if (
+        isinstance(fwd, _FLOAT_INT)
+        and isinstance(strike, _FLOAT_INT)
+        and isinstance(sigma, _FLOAT_INT)
+        and isinstance(t, _FLOAT_INT)
+    ):
         s = float(sigma) * math.sqrt(float(t))
         m = math.log(float(fwd) / float(strike))
-        return m / s + s / 2, m / s - s / 2
+        return m / s + s / 2.0, m / s - s / 2.0
     with decimal.localcontext() as c:
         c.prec = digits + 10
         s = _dec(sigma) * _dec(t).sqrt()
@@ -109,5 +118,9 @@ def price(fwd, strike, sigma, t, kind: str, *, unit: str = "coin", digits: int =
 
 def delta(fwd, strike, sigma, t, kind: str, *, digits: int = 50):
     """Black-76 forward delta: N(d1) for a call, N(d1) - 1 for a put (not premium-adjusted)."""
-    n1, _, m1, _ = _n_pair(fwd, strike, sigma, t, digits)
-    return n1 if _kind(kind) == "C" else -m1
+    _kind(kind)
+    d1, _ = d1_d2(fwd, strike, sigma, t, digits=digits)
+    if isinstance(d1, float):
+        return ncdf(d1) if kind == "C" else -ncdf(-d1)
+    n1 = _ncdf_decimal(d1, digits)
+    return n1 if kind == "C" else n1 - 1
