@@ -2,8 +2,9 @@
 
 **Date of live capture:** 2026-11-25, 06:55:00–08:05:00 UTC (BTC DVOL futures settlement window: 07:00:00–08:00:00 UTC; official BTC delivery price: **53.7496**).  
 **Historical 1 s record:** 2026-10-21 to 2026-12-12 (53 days, 9,113,140 rows across BTC and ETH; includes both 2026-10-28 and 2026-11-25 settlements).  
-**Config & code:** [`configs/recipe_v2023.toml`](configs/recipe_v2023.toml), [`src/dvolcheck/recipe.py`](src/dvolcheck/recipe.py), [`src/dvolcheck/book.py`](src/dvolcheck/book.py), [`src/dvolcheck/replay.py`](src/dvolcheck/replay.py).  
-**Machine-readable tables:** [`results/nov25_summary.json`](results/nov25_summary.json).
+**Perpetual funding record (B6):** 2026-10-15 to 2026-12-14 (60 full UTC days, 2,880 hourly rows + 24h 1-minute snapshots + live ticker probes across `BTC-PERPETUAL` and `ETH-PERPETUAL`).  
+**Config & code:** [`configs/recipe_v2023.toml`](configs/recipe_v2023.toml), [`src/dvolcheck/recipe.py`](src/dvolcheck/recipe.py), [`src/dvolcheck/book.py`](src/dvolcheck/book.py), [`src/dvolcheck/replay.py`](src/dvolcheck/replay.py), [`src/dvolcheck/funding.py`](src/dvolcheck/funding.py).  
+**Machine-readable tables:** [`results/nov25_summary.json`](results/nov25_summary.json), [`results/funding_audit_summary.json`](results/funding_audit_summary.json).
 
 ---
 
@@ -174,22 +175,76 @@ Auditing `src/dvolcheck/recipe.py` and `src/dvolcheck/black.py` uncovered and re
 
 ---
 
-## 7. Honest Caveats & Unverified Items
+## 7. B6 Perpetual Funding-Rate Rebuild & Residual Forensics (60-Day BTC & ETH Audit)
+
+![Deribit Perpetual Funding Rate Exact Rebuild & Residual Forensics](results/figures/funding_rebuild_audit.png)
+
+Using the same zero-dependency, exact-rational (`fractions.Fraction`) + `float` parity architecture (`src/dvolcheck/funding.py`, manifest in `data/FUNDING_MANIFEST.json`, full metrics in [`results/funding_audit_summary.json`](results/funding_audit_summary.json)), we audited Deribit's perpetual funding mechanics across **60 full UTC days** (`2026-10-15T01:00Z` to `2026-12-14T00:00Z`, 1,440 hourly observations per perpetual), a synchronized **24-hour 1-minute snapshot** (`n = 1,440` min each), and **live `public/ticker` probes** (`n = 10` each) for `BTC-PERPETUAL` and `ETH-PERPETUAL`.
+
+### Exact formula & exact-rational parity
+Published Deribit perpetual funding applies a ±0.025% (±2.5 bps) deadband damper and instrument cap (±0.5% for `BTC-PERPETUAL`, ±1.0% for `ETH-PERPETUAL`, ±5.0% for linear USDC perpetuals):
+$$p = \frac{\text{Mark} - \text{Index}}{\text{Index}}, \qquad f_{\text{uncapped}} = \max(\delta, p) + \min(-\delta, p), \qquad f = \min(c, \max(-c, f_{\text{uncapped}}))$$
+with exact rational constants $\delta = 1/4000$ and $c \in \{1/200, 1/100\}$. Across all 2,880 hourly rows, the `float` path matches the exact `Fraction` reference path to **≤ 1.94 × 10⁻¹⁶** (instantaneous), **≤ 8.10 × 10⁻¹⁷** (8h TWAP), and **≤ 2.17 × 10⁻¹⁹** (8h inverse conservation).
+
+### Discovery 1: Exact inverse-perpetual accumulator conservation law & Nov 20 outage echo
+On inverse perpetuals (`BTC-PERPETUAL`, `ETH-PERPETUAL`), Deribit accumulates `interest_value` continuously in coin-per-USD units ($d\text{IV} = f(t)/(8\text{h} \cdot I(t))\,dt$) and reports funding over $[t_a, t_b]$ scaled by the **starting** index price $I(t_a)$ (`prev_index_price`). Across any 8 consecutive hours, this yields the exact conservation identity:
+$$\text{interest\_8h}_i = I_{i-8} \sum_{k=i-7}^{i} \frac{\text{interest\_1h}_k}{I_{k-1}}$$
+whereas naive unweighted summation $\sum_{k=i-7}^{i} \text{interest\_1h}_k$ drifts whenever spot moves during the 8-hour window:
+
+| Instrument | Method ($n = 1{,}433$ windows) | MAE (dec) | Median \|Err\| | Max \|Err\| | Exact (< 10⁻¹⁵) | Corr $r$ | Sign Mismatch |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **BTC-PERPETUAL** | **Exact inverse-index law** | **6.06 × 10⁻⁹** | **1.06 × 10⁻²²** | 3.37 × 10⁻⁶ | **1,158 (80.8%)** | **0.9999998** | **0** |
+| *BTC-PERPETUAL* | *Naive unweighted sum* | 1.17 × 10⁻⁶ | 5.44 × 10⁻⁸ | 8.06 × 10⁻⁵ | 0 (0.0%) | 0.999437 | 0 |
+| **ETH-PERPETUAL** | **Exact inverse-index law** | **6.72 × 10⁻⁹** | **1.46 × 10⁻²²** | 4.89 × 10⁻⁶ | **1,168 (81.5%)** | **0.9999976** | **0** |
+| *ETH-PERPETUAL* | *Naive unweighted sum* | 4.17 × 10⁻⁷ | 3.54 × 10⁻⁸ | 2.67 × 10⁻⁵ | 0 (0.0%) | 0.999533 | 0 |
+
+The inverse-index law lowers MAE by **193× on BTC** and **62× on ETH**. Crucially, the single largest residual in the entire 60-day record on **both** assets lands at **`2026-11-21T05:00:00Z`** (`+3.37 × 10⁻⁶` BTC, `+4.89 × 10⁻⁶` ETH) — the exact 8-hour window exit of `2026-11-20T21:00:00Z` (`interest_1h = 0.0` on both perpetuals), independently corroborating the **100-minute synchronized platform outage** (`2026-11-20 19:28–21:08 UTC`) discovered in the DVOL 1 s audit (Section 5).
+
+### Discovery 2: 60-day from-scratch rebuild & clamp-regime breakdown
+Rebuilding hourly instantaneous rates from `public/get_tradingview_chart_data` (`resolution=60`, bar close aligned to the hour-end `index_price`) through the exact ±0.025% damper and 8h trapezoid TWAP yields:
+
+| Instrument | Window / Regime | $n$ | Share | Bias (bps) | MAE (bps) | Median (bps) | Max \|Err\| (bps) | Sign Mismatch / Exact-Zero Recall |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **BTC-PERPETUAL** | **60d 8h Overall** | 1,432 | 100.0% | −0.087 | **0.273** | **0.097** | 11.923 | 23 (1.6%), $r = 0.880$ |
+| BTC-PERPETUAL | 8h Deadband (`pub = 0%`) | 40 | 2.8% | −0.078 | 0.088 | 0.000 | 1.291 | **77.5%** exact zero (1h: **93.6%**, 337/360) |
+| BTC-PERPETUAL | 8h Positive (`pub > 0`) | 1,001 | 69.9% | +0.072 | 0.136 | 0.091 | 1.297 | 11 (1.1%) |
+| BTC-PERPETUAL | 8h Negative (`pub < 0`) | 391 | 27.3% | −0.495 | 0.644 | 0.186 | 11.923 | 12 (3.1%) |
+| **ETH-PERPETUAL** | **60d 8h Overall** | 1,432 | 100.0% | −0.095 | **0.345** | **0.127** | 23.957 | 100 (7.0%), $r = 0.486$ |
+| ETH-PERPETUAL | 8h Deadband (`pub = 0%`) | 44 | 3.1% | +0.012 | 0.046 | 0.000 | 0.197 | **56.8%** exact zero (1h: **87.7%**, 371/423) |
+| ETH-PERPETUAL | 8h Positive (`pub > 0`) | 724 | 50.6% | +0.152 | 0.198 | 0.136 | 1.032 | 31 (4.3%) |
+| ETH-PERPETUAL | 8h Negative (`pub < 0`) | 664 | 46.4% | −0.370 | 0.526 | 0.120 | 23.957 | 69 (10.4%) |
+
+Zero published 8h windows hit the ±0.5% (BTC) or ±1.0% (ETH) cap during this 60-day window (2 BTC and 1 ETH single hourly trade-close boundary spikes briefly exceeded the unsmoothed cap during fast liquidations). At 1-hour granularity, **25.1% of BTC hours** (360/1,432) and **29.5% of ETH hours** (423/1,432) sit flat at exact `0%` inside the ±0.025% damper deadband.
+
+### Discovery 3: Basis-EMA smoothing ablation (24h 1-min) & asymmetric `ticker` quantization
+Two microstructure properties explain the gap between trade-close rebuilds and published funding:
+1. **30-second basis-EMA smoothing (`Mark = Index + EMA_30s(Fair − Index)`):** Across 1,440 1-minute points (`public/get_funding_chart_data(length=24h)` aligned with 1-minute `get_tradingview_chart_data` closes), replacing raw 1m trade closes with a 1-minute basis-EMA mark proxy ($\alpha = 0.50$) cuts MAE by **45% on both perpetuals** (BTC: `0.396 → 0.216 bps`, $r: 0.654 \to 0.840$, `0` sign mismatches, deadband exact-zero recall `82.9% → 92.7%`; ETH: `0.252 → 0.139 bps`, $r: 0.448 \to 0.641$, `0` sign mismatches, deadband recall `81.9% → 86.5%`).
+2. **Undocumented asymmetric quantization of `public/ticker.current_funding`:** Across 10 live probes per perpetual with exact `Fraction` evaluation of `(mark_price, index_price)`:
+   - **`BTC-PERPETUAL`:** matches the exact formula to **≤ 4.02 × 10⁻⁹**, confirming rounding to a **`10⁻⁸` (0.0001 bps)** grid (`±5 × 10⁻⁹` floor).
+   - **`ETH-PERPETUAL`:** matches the exact formula to **≤ 2.32 × 10⁻⁷**, confirming rounding to a **`10⁻⁶` (0.01 bps)** grid (`±5 × 10⁻⁷` floor) — **100× coarser** than `BTC-PERPETUAL`.
+
+---
+
+## 8. Honest Caveats & Unverified Items
 
 1. **L1 top-of-book proxy vs. L2 depth (`A2` untested directly):** `get_book_summary_by_currency` provides best bid/ask prices without resting sizes or levels 2–5, and no trade tape. While ETH tracked at the 0.01 rounding floor all hour, BTC's 07:20–07:50 ±0.03 excursion demonstrates that recording L2 depth books (`get_order_book` / WebSocket `book.*` channel) is required to eliminate the remaining ~0.008–0.03 BTC basis during thin-wing quoting and to test `A2` (`tick` vs. `tick_steps`).
 2. **Single live settlement day:** Option quotes were captured for one 70-minute window (2026-11-25, quiet-to-moderate vol). A stressed/fast-market day with active wide spreads (`is_wide` triggering on liquid strikes and exercising trade-VWAP / `past_mark` fallbacks) remains to be tested.
 3. **Sub-0.001 settlement sampling rule (`1 s` vs. `4 s`):** Because published 1 s DVOL is quantized to 0.01, neither Oct 28 nor Nov 25 can distinguish 1 s from 4 s sampling or open vs. closed interval endpoints in Deribit's delivery TWAP calculation.
 4. **Exact boundary ties (`A3` `delta_inclusive`):** No option hit $|\Delta| = 0.050000$ exactly during the capture, leaving strict `<` vs. `<=` unresolved empirically.
+5. **Historical perpetual mark-price availability (B6):** Deribit's public REST API does not archive historical perpetual `mark_price` (`public/get_mark_price_history` returns empty for perpetuals) or historical 1-minute `index_price` beyond 24 hours. Consequently, the 60-day from-scratch rebuild uses hourly trade closes (`get_tradingview_chart_data`, resolution 60) as an unsmoothed proxy for the 30-second EMA mark price, causing the ~0.27–0.35 bps hourly rebuild MAE and transient spikes during fast intra-hour liquidations.
 
 ---
 
-## 8. Reproduction
+## 9. Reproduction
 
 ```bash
 uv run --python 3.13 pytest -q                                       # unit & exact-path tests (no network)
-uv run --python 3.13 dvolcheck verify                                # verify data/raw against data/MANIFEST.json
+uv run --python 3.13 dvolcheck verify                                # verify DVOL & funding manifests
 uv run --python 3.13 python scripts/analyze_settlement_2026_11_25.py # regenerate results/nov25_summary.json
-uv run --python 3.13 --no-build --with matplotlib python scripts/make_figures.py  # regenerate results/figures/*.png
+uv run --python 3.13 --no-build --with matplotlib python scripts/make_figures.py         # DVOL figures
+uv run --python 3.13 dvolcheck fetch-funding --days 60               # fetch 60d BTC/ETH funding & candles
+uv run --python 3.13 dvolcheck audit-funding --out-json results/funding_audit_summary.json
+uv run --python 3.13 --no-build --with matplotlib python scripts/make_funding_figure.py  # B6 300 DPI figure
 ```
 
 Single-file CLI replay example:

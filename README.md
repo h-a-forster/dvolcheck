@@ -2,7 +2,7 @@
 
 **Independent, exact-arithmetic re-implementation and empirical audit of Deribit's DVOL index — tracking published 1 s ETH DVOL to 0.0029 vol pts MAE (99.7% within ±0.01) and BTC DVOL to 0.0080 MAE across the 2026-11-25 futures settlement window.**
 
-Zero runtime dependencies (Python 3.13 stdlib only). Core pricing and index steps (`recipe.py`, `black.py`, `book.py`) are number-generic: `fractions.Fraction` runs the exact reference path (agreeing with the fast `float` path to ≤ 1.4 × 10⁻¹⁴ vol points on live market chains).
+Zero runtime dependencies (Python 3.13 stdlib only). Core pricing, index, and perpetual funding steps (`recipe.py`, `black.py`, `book.py`, `funding.py`) are number-generic: `fractions.Fraction` runs the exact reference path (agreeing with the fast `float` path to ≤ 1.4 × 10⁻¹⁴ vol points on live DVOL chains and ≤ 1.9 × 10⁻¹⁶ on perpetual funding rates).
 
 ## Headline Empirical Results (2026-11-25 Settlement Window, 07:00–08:00 UTC)
 
@@ -25,6 +25,20 @@ Full analysis, tables, microstructure forensics, and 53-day 1 s feed diagnostics
 
 ![EMA Identification and Ablations](results/figures/fig2_ema_and_ablation.png)
 
+## B6 Perpetual Funding-Rate Audit (60-Day BTC-PERPETUAL & ETH-PERPETUAL)
+
+Full tables, inverse-perpetual conservation proof, and 1-minute smoothing diagnostics are in **[REPORT.md §7](REPORT.md#7-b6-perpetual-funding-rate-rebuild--residual-forensics-60-day-btc--eth-audit)** ([`results/funding_audit_summary.json`](results/funding_audit_summary.json)):
+
+| Instrument (60d, $n = 1{,}432$–$1{,}433$ h) | Exact Inverse 8h Conservation MAE | Exact (< 10⁻¹⁵) | Naive Sum MAE | Hourly 8h Rebuild MAE | 1h Deadband Recall | 24h 1m Basis-EMA MAE | Live Ticker Grid |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **BTC-PERPETUAL** (cap ±50 bps) | **6.06 × 10⁻⁹** (193× vs naive) | **80.8%** | 1.17 × 10⁻⁶ | **0.273 bps** ($r=0.880$) | **93.6%** (337/360) | **0.216 bps** (−45%) | `1e-8` (max 4.0e-9) |
+| **ETH-PERPETUAL** (cap ±100 bps) | **6.72 × 10⁻⁹** (62× vs naive) | **81.5%** | 4.17 × 10⁻⁷ | **0.345 bps** ($r=0.486$) | **87.7%** (371/423) | **0.139 bps** (−45%) | `1e-6` (max 2.3e-7) |
+
+- **Exact inverse-perpetual conservation law:** Rebuilding `interest_8h` via $I_{i-8}\sum_{k=i-7}^{i} \text{interest\_1h}_k / I_{k-1}$ matches Deribit to `< 10⁻¹⁵` on 81% of hours (193×/62× better than naive summation), and its single largest residual on both assets (`2026-11-21T05:00Z`) echoes the `2026-11-20` 100-minute platform outage seen in the DVOL 1 s feed.
+- **Undocumented asymmetric quantization:** Live `public/ticker.current_funding` rounds to `1e-8` (0.0001 bps) on `BTC-PERPETUAL` vs. `1e-6` (0.01 bps) on `ETH-PERPETUAL`.
+
+![Perpetual Funding Rate Rebuild & Residual Forensics](results/figures/funding_rebuild_audit.png)
+
 ## Honest Caveats
 
 - **Top-of-book L1 proxy vs. L2 depth:** `record-live` polls `get_book_summary_by_currency` (best bid/ask, mark, mark IV, forward; no resting sizes or trade tape). While ETH tracked at the 0.01 rounding floor all hour, a 30-minute BTC episode (07:20–07:50 UTC, max residual ±0.034) traces to thin (< 2 BTC) top-of-book orders on wide-spaced put wings (`45000 P`, `50000 P`, $\Delta K = 3{,}500\text{--}5{,}000$) where top-of-book mid temporarily deviated from Deribit's 2-BTC depth VWAP.
@@ -37,8 +51,10 @@ Python 3.13 via [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv run --python 3.13 pytest -q                                       # unit & exact-path tests (no network)
-uv run --python 3.13 dvolcheck verify                                # check data/raw against data/MANIFEST.json
+uv run --python 3.13 dvolcheck verify                                # verify DVOL & funding manifests
 uv run --python 3.13 dvolcheck fetch-dvol                            # fetch published DVOL (BTC+ETH, 1s/60s/3600s)
+uv run --python 3.13 dvolcheck fetch-funding --days 60               # fetch 60d BTC/ETH perpetual funding & candles
+uv run --python 3.13 dvolcheck audit-funding --out-json results/funding_audit_summary.json
 uv run --python 3.13 dvolcheck replay \
   --options data/live/2026-11-25/options-BTC.ndjson \
   --published data/raw/BTC/r1/2026-11-25.csv.gz \
@@ -51,6 +67,7 @@ Reproduce the full report tables and figures from captured data:
 ```bash
 uv run --python 3.13 python scripts/analyze_settlement_2026_11_25.py
 uv run --python 3.13 --no-build --with matplotlib python scripts/make_figures.py
+uv run --python 3.13 --no-build --with matplotlib python scripts/make_funding_figure.py
 ```
 
 ### Data collection notes
@@ -64,8 +81,9 @@ uv run --python 3.13 --no-build --with matplotlib python scripts/make_figures.py
 - `src/dvolcheck/black.py` — Number-generic Black-76 prices and deltas (exact inverse put-call parity on `Fraction`)
 - `src/dvolcheck/book.py` — Snapshot assembly under `configs/recipe_v2023.toml`
 - `src/dvolcheck/replay.py` — Live NDJSON replay, exact/float verification, tracking-error and settlement-TWAP stats
+- `src/dvolcheck/funding.py` — Number-generic Deribit perpetual funding formula, inverse-accumulator conservation, resumable fetcher, and residual forensics
 - `src/dvolcheck/dvol.py`, `live.py`, `deribit_rest.py` — Resumable history fetcher, manifest verifier, live recorder
-- `REPORT.md`, `results/nov25_summary.json`, `results/figures/` — Empirical findings, derived tables, and figures
+- `REPORT.md`, `results/nov25_summary.json`, `results/funding_audit_summary.json`, `results/figures/` — Empirical findings, derived tables, and figures
 
 ## License
 
