@@ -25,12 +25,15 @@ def test_v2023_config():
     assert isinstance(fl.s["strikes"]["delta_cutoff"], float) and fl.depth_kwargs()["tick"] == TICK
 
 
-@pytest.mark.parametrize("old, new, match", [
-    ('delta_cutoff = "0.05"', "delta_cutoff = 0.05", "decimal string"),
-    ('ema_form = "a"', 'ema_form = "d"', "'a' or 'b' or 'c'"),
-    ("levels = 5", "levels = 5\nlevel = 5", "keys"),
-    ("near_inclusive = true", "near_inclusive = 1", "true or false"),
-])
+@pytest.mark.parametrize(
+    "old, new, match",
+    [
+        ('delta_cutoff = "0.05"', "delta_cutoff = 0.05", "decimal string"),
+        ('ema_form = "a"', 'ema_form = "d"', "'a' or 'b' or 'c'"),
+        ("levels = 5", "levels = 5\nlevel = 5", "keys"),
+        ("near_inclusive = true", "near_inclusive = 1", "true or false"),
+    ],
+)
 def test_config_errors_are_loud(tmp_path, old, new, match):
     text = CONFIG.read_text(encoding="utf-8")
     assert old in text
@@ -50,7 +53,7 @@ def _chain(fwd, t, days):
             p = black.price(fwd, k, sigma, t, kind)
             lo, hi = math.floor(p / TICK) * TICK, math.ceil(p / TICK) * TICK + TICK
             sizes = [F(x) for x in ("0.3", "0.5", "1.0", "0", "2.0")]
-            sizes = sizes[i % 5:] + sizes[:i % 5]
+            sizes = sizes[i % 5 :] + sizes[: i % 5]
             bids = {lo - j * TICK: s for j, s in enumerate(sizes) if lo - j * TICK > 0}
             asks = {hi + j * TICK: s for j, s in enumerate(sizes)}
             trades = marks = ()
@@ -65,19 +68,31 @@ def _chain(fwd, t, days):
 
 def _to_float(q):
     fl = float
-    return book.Quote(fl(q.strike), q.kind, {fl(a): fl(b) for a, b in q.bids.items()},
-                      {fl(a): fl(b) for a, b in q.asks.items()}, fl(q.delta), fl(q.mark),
-                      tuple((ts, fl(p), fl(a)) for ts, p, a in q.trades), tuple((ts, fl(m)) for ts, m in q.marks))
+    return book.Quote(
+        fl(q.strike),
+        q.kind,
+        {fl(a): fl(b) for a, b in q.bids.items()},
+        {fl(a): fl(b) for a, b in q.asks.items()},
+        fl(q.delta),
+        fl(q.mark),
+        tuple((ts, fl(p), fl(a)) for ts, p, a in q.trades),
+        tuple((ts, fl(m)) for ts, m in q.marks),
+    )
 
 
 def test_float_and_exact_paths_agree():
     chains = {NOW + d * DAY: _chain(F(f), F(d * DAY, 365 * DAY), d) for d, f in ((23, 100500), (37, 101300))}
     exact, n1, n2 = book.dvol_raw(NOW, chains, book.load_config(CONFIG))
-    fl, f1, f2 = book.dvol_raw(NOW, {e: [_to_float(q) for q in qs] for e, qs in chains.items()},
-                               book.load_config(CONFIG, num=float))
+    fl, f1, f2 = book.dvol_raw(
+        NOW, {e: [_to_float(q) for q in qs] for e, qs in chains.items()}, book.load_config(CONFIG, num=float)
+    )
     assert abs(float(exact) - fl) < 1e-10
-    assert (n1.cutoff, n2.cutoff, len(n1.prices), len(n2.prices)) == (f1.cutoff, f2.cutoff, len(f1.prices),
-                                                                       len(f2.prices))
+    assert (n1.cutoff, n2.cutoff, len(n1.prices), len(n2.prices)) == (
+        f1.cutoff,
+        f2.cutoff,
+        len(f1.prices),
+        len(f2.prices),
+    )
     assert abs(float(n1.forward) - f1.forward) < 1e-8
     # every instrument-price source is exercised, and the level is near the smile's ATM vol
     assert {src for r in (n1, n2) for src in r.sources} == {"mid", "trades", "past_mark", "mark"}

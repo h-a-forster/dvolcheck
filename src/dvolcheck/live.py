@@ -22,11 +22,21 @@ from pathlib import Path
 
 from .deribit_rest import Client
 
-UTC = dt.timezone.utc
-OPTION_FIELDS = ("instrument_name", "bid_price", "ask_price", "mark_price", "mark_iv", "underlying_price",
-                 "underlying_index", "interest_rate", "creation_timestamp")
-MONTHS = {m: i for i, m in enumerate(
-    ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)}
+UTC = dt.UTC
+OPTION_FIELDS = (
+    "instrument_name",
+    "bid_price",
+    "ask_price",
+    "mark_price",
+    "mark_iv",
+    "underlying_price",
+    "underlying_index",
+    "interest_rate",
+    "creation_timestamp",
+)
+MONTHS = {
+    m: i for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)
+}
 
 
 def expiry_of(instrument: str) -> dt.datetime:
@@ -37,10 +47,20 @@ def expiry_of(instrument: str) -> dt.datetime:
 
 
 class Recorder:
-    def __init__(self, client: Client, out: Path, start: dt.datetime, end: dt.datetime,
-                 currencies=("BTC", "ETH"), interval: float = 1.0, lookback: int = 60,
-                 expiry_days=(0, 70), log_path: Path | None = None, clock=time.time,
-                 backoff_max: float = 30.0):
+    def __init__(
+        self,
+        client: Client,
+        out: Path,
+        start: dt.datetime,
+        end: dt.datetime,
+        currencies=("BTC", "ETH"),
+        interval: float = 1.0,
+        lookback: int = 60,
+        expiry_days=(0, 70),
+        log_path: Path | None = None,
+        clock=time.time,
+        backoff_max: float = 30.0,
+    ):
         self.client, self.out, self.start, self.end = client, Path(out), start, end
         self.currencies, self.interval, self.lookback = tuple(currencies), interval, lookback
         self.expiry_lo = start + dt.timedelta(days=expiry_days[0])
@@ -62,9 +82,15 @@ class Recorder:
                 f.write(line)
 
     def _poll_dvol(self, cur: str, now_ms: int) -> dict:
-        r = self.client.get("public/get_volatility_index_data", {
-            "currency": cur, "resolution": "1",
-            "start_timestamp": now_ms - self.lookback * 1000, "end_timestamp": now_ms})
+        r = self.client.get(
+            "public/get_volatility_index_data",
+            {
+                "currency": cur,
+                "resolution": "1",
+                "start_timestamp": now_ms - self.lookback * 1000,
+                "end_timestamp": now_ms,
+            },
+        )
         return {"data": r.get("data", [])}
 
     def _poll_options(self, cur: str, now_ms: int) -> dict:
@@ -130,8 +156,10 @@ class Recorder:
     def run(self, progress_every: float = 60.0) -> bool:
         """Record until `end` (or `stop`); False if a stream died."""
         self.out.mkdir(parents=True, exist_ok=True)
-        self.log(f"start window {self.start.isoformat()} .. {self.end.isoformat()} currencies={self.currencies} "
-                 f"interval={self.interval}s expiries {self.expiry_lo.date()}..{self.expiry_hi.date()} out={self.out}")
+        self.log(
+            f"start window {self.start.isoformat()} .. {self.end.isoformat()} currencies={self.currencies} "
+            f"interval={self.interval}s expiries {self.expiry_lo.date()}..{self.expiry_hi.date()} out={self.out}"
+        )
         threads = []
         for cur in self.currencies:
             for name, poll in ((f"dvol-{cur}", self._poll_dvol), (f"options-{cur}", self._poll_options)):
@@ -143,7 +171,9 @@ class Recorder:
                 for t in threads:
                     t.join(timeout=progress_every / max(len(threads), 1))
                 if any(t.is_alive() for t in threads) and self.clock() >= self.start.timestamp():
-                    self.log(f"progress records={dict(sorted(self.counts.items()))} errors={dict(sorted(self.errors.items()))}")
+                    recs = dict(sorted(self.counts.items()))
+                    errs = dict(sorted(self.errors.items()))
+                    self.log(f"progress records={recs} errors={errs}")
         except KeyboardInterrupt:
             self._stop.set()
             for t in threads:

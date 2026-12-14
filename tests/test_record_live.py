@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from dvolcheck import live
 from dvolcheck.__main__ import main
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def expiry_code(days: int) -> str:
@@ -38,9 +38,18 @@ def serve(state):
                 end = int(q["end_timestamp"]) // 1000 * 1000
                 result = {"data": [[t, 50.0, 50.0, 50.0, 50.0] for t in range(end - 3000, end + 1, 1000)]}
             else:
-                result = [{"instrument_name": f"{q['currency']}-{d}-100000-C", "bid_price": 0.01, "ask_price": 0.02,
-                           "mark_price": 0.015, "mark_iv": 50.0, "underlying_price": 1.0, "creation_timestamp": 1}
-                          for d in (expiry_code(10), expiry_code(400))]
+                result = [
+                    {
+                        "instrument_name": f"{q['currency']}-{d}-100000-C",
+                        "bid_price": 0.01,
+                        "ask_price": 0.02,
+                        "mark_price": 0.015,
+                        "mark_iv": 50.0,
+                        "underlying_price": 1.0,
+                        "creation_timestamp": 1,
+                    }
+                    for d in (expiry_code(10), expiry_code(400))
+                ]
                 result.append({**result[0], "instrument_name": f"{q['currency']}-PERPETUAL"})  # unparseable: skipped
             body = json.dumps({"jsonrpc": "2.0", "result": result}).encode()
             self.send_response(200)
@@ -61,9 +70,23 @@ def test_record_live_survives_outage_and_appends(tmp_path):
         start = dt.datetime.now(UTC)
         end = start + dt.timedelta(seconds=3)
         out = tmp_path / "live"
-        args = ["record-live", "--start", start.isoformat(), "--end", end.isoformat(), "--interval", "0.2",
-                "--currencies", "BTC", "--out", str(out), "--rate", "10",
-                "--base-url", f"http://127.0.0.1:{srv.server_address[1]}/api/v2"]
+        args = [
+            "record-live",
+            "--start",
+            start.isoformat(),
+            "--end",
+            end.isoformat(),
+            "--interval",
+            "0.2",
+            "--currencies",
+            "BTC",
+            "--out",
+            str(out),
+            "--rate",
+            "10",
+            "--base-url",
+            f"http://127.0.0.1:{srv.server_address[1]}/api/v2",
+        ]
         t0 = time.time()
         assert main(args) == 0
         assert time.time() - t0 < 6  # stops at --end
@@ -88,9 +111,25 @@ def test_record_live_survives_outage_and_appends(tmp_path):
 
 def record(srv, out, seconds=1.5):
     start = dt.datetime.now(UTC)
-    return main(["record-live", "--start", start.isoformat(), "--end", (start + dt.timedelta(seconds=seconds)).isoformat(),
-                 "--interval", "0.2", "--currencies", "BTC", "--out", str(out), "--rate", "10",
-                 "--base-url", f"http://127.0.0.1:{srv.server_address[1]}/api/v2"])
+    return main(
+        [
+            "record-live",
+            "--start",
+            start.isoformat(),
+            "--end",
+            (start + dt.timedelta(seconds=seconds)).isoformat(),
+            "--interval",
+            "0.2",
+            "--currencies",
+            "BTC",
+            "--out",
+            str(out),
+            "--rate",
+            "10",
+            "--base-url",
+            f"http://127.0.0.1:{srv.server_address[1]}/api/v2",
+        ]
+    )
 
 
 def test_record_live_write_error_is_logged_and_retried(tmp_path, monkeypatch):
@@ -115,7 +154,7 @@ def test_record_live_write_error_is_logged_and_retried(tmp_path, monkeypatch):
         def __exit__(self, *a):
             return self.f.__exit__(*a)
 
-    monkeypatch.setattr(live, "open", lambda *a, **k: DiskFull(open(*a, **k)), raising=False)
+    monkeypatch.setattr(live, "open", lambda *a, **k: DiskFull(open(*a, **k)), raising=False)  # noqa: SIM115
     srv = serve({"calls": 0, "down_until": 0})
     try:
         out = tmp_path / "live"

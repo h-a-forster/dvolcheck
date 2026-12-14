@@ -19,8 +19,14 @@ from . import recipe
 NUM, EXACT, PAIRS, INT_PAIR = "num", "exact", "pairs", "int_pair"
 SCHEMA: dict[str, dict] = {
     "expiries": {"horizon_days": int, "near_inclusive": bool, "min_listed_seconds": int, "target_days": int},
-    "depth": {"volume": NUM, "levels": int, "tick": EXACT, "tick_mode": ("fixed", "steps"), "tick_steps": PAIRS,
-              "price_unit": EXACT},
+    "depth": {
+        "volume": NUM,
+        "levels": int,
+        "tick": EXACT,
+        "tick_mode": ("fixed", "steps"),
+        "tick_steps": PAIRS,
+        "price_unit": EXACT,
+    },
     "spread": {"bid_ratio": NUM, "max_width": NUM, "min_width": NUM},
     "instrument_price": {"trade_window_seconds": int, "mark_delay_seconds": INT_PAIR},
     "forward": {"min_full_strikes": int},
@@ -52,7 +58,7 @@ def _value(where: str, kind, v, num):
         return v
     if kind in (NUM, EXACT):
         if not isinstance(v, str):  # a TOML float would already have lost exactness
-            raise bad("a decimal string such as \"0.05\"")
+            raise bad('a decimal string such as "0.05"')
         try:
             x = Fraction(v)
         except ValueError:
@@ -77,9 +83,14 @@ class Config:
 
     def depth_kwargs(self) -> dict:
         d = self.s["depth"]
-        return {"depth_volume": d["volume"], "depth_levels": d["levels"], "tick": d["tick"],
-                "tick_steps": d["tick_steps"] if d["tick_mode"] == "steps" else None, "price_unit": d["price_unit"],
-                **self.s["spread"]}
+        return {
+            "depth_volume": d["volume"],
+            "depth_levels": d["levels"],
+            "tick": d["tick"],
+            "tick_steps": d["tick_steps"] if d["tick_mode"] == "steps" else None,
+            "price_unit": d["price_unit"],
+            **self.s["spread"],
+        }
 
     def ema_kwargs(self) -> dict:
         return {"period": self.s["smoothing"]["ema_period"], "form": self.s["smoothing"]["ema_form"]}
@@ -107,6 +118,7 @@ def load_config(path: Path | str, *, num: type = Fraction) -> Config:
 class Quote:
     """One option at one instant. Prices in coin; books as {price: size} or (price, size) pairs;
     `trades` (timestamp_s, price, amount); `marks` (timestamp_s, mark) for the past-mark fallback."""
+
     strike: object
     kind: str
     bids: Mapping | Sequence = ()
@@ -141,32 +153,56 @@ def expiry_variance(now: int, expiry: int, quotes: Sequence[Quote], cfg: Config,
         if q.kind in options.get(q.strike, {}):
             raise recipe.RecipeError(f"two {q.kind} quotes at strike {q.strike}")
         mid = recipe.mid_depth_price(q.bids, q.asks, **dk)
-        price, src = recipe.instrument_price(now, mid=mid, trades=q.trades, marks=q.marks, current_mark=q.mark,
-                                             trade_window=ip["trade_window_seconds"],
-                                             mark_delay=ip["mark_delay_seconds"])
+        price, src = recipe.instrument_price(
+            now,
+            mid=mid,
+            trades=q.trades,
+            marks=q.marks,
+            current_mark=q.mark,
+            trade_window=ip["trade_window_seconds"],
+            mark_delay=ip["mark_delay_seconds"],
+        )
         if q.delta is None:
             raise recipe.RecipeError(f"no delta for {q.kind} {q.strike}")
         sources[src] += 1
         pair = mids.setdefault(q.strike, [None, None])
         pair[q.kind == "P"] = mid
         options.setdefault(q.strike, {})[q.kind] = (price, q.delta)
-    fwd = recipe.forward({k: tuple(v) for k, v in mids.items()},
-                         min_full_strikes=cfg.s["forward"]["min_full_strikes"], fallback=fallback)
+    fwd = recipe.forward(
+        {k: tuple(v) for k, v in mids.items()}, min_full_strikes=cfg.s["forward"]["min_full_strikes"], fallback=fallback
+    )
     st = cfg.s["strikes"]
-    prices, cutoff = recipe.strike_prices(options, fwd, delta_cutoff=st["delta_cutoff"],
-                                          delta_inclusive=st["delta_inclusive"], abs_put_delta=st["abs_put_delta"])
+    prices, cutoff = recipe.strike_prices(
+        options,
+        fwd,
+        delta_cutoff=st["delta_cutoff"],
+        delta_inclusive=st["delta_inclusive"],
+        abs_put_delta=st["abs_put_delta"],
+    )
     t = recipe.year_fraction(expiry - now, day_count=cfg.s["time"]["day_count"])
     t = cfg.num(t)
     return ExpiryResult(expiry, t, fwd, cutoff, prices, recipe.expiry_variance(prices, fwd, cutoff, t), sources)
 
 
-def dvol_raw(now: int, chains: Mapping[int, Sequence[Quote]], cfg: Config, *, listed: Mapping | None = None,
-             fallbacks: Mapping | None = None):
+def dvol_raw(
+    now: int,
+    chains: Mapping[int, Sequence[Quote]],
+    cfg: Config,
+    *,
+    listed: Mapping | None = None,
+    fallbacks: Mapping | None = None,
+):
     """(DVOL.Raw, near ExpiryResult, far ExpiryResult) at `now` (s) from {expiry_s: quotes}.
     DVOL.Raw is a Decimal on the Fraction path, a float on the float path."""
     ex = cfg.s["expiries"]
-    near, far = recipe.select_expiries(now, chains, listed=listed, horizon=ex["horizon_days"] * 86400,
-                                       min_age=ex["min_listed_seconds"], near_inclusive=ex["near_inclusive"])
+    near, far = recipe.select_expiries(
+        now,
+        chains,
+        listed=listed,
+        horizon=ex["horizon_days"] * 86400,
+        min_age=ex["min_listed_seconds"],
+        near_inclusive=ex["near_inclusive"],
+    )
     if near is None or far is None:
         raise recipe.RecipeError(f"need a near and a far expiry, got {near}, {far}")
     fb = fallbacks or {}

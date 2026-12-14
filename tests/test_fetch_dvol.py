@@ -15,7 +15,7 @@ from dvolcheck.__main__ import main
 from dvolcheck.deribit_rest import Client, DeribitError
 from dvolcheck.dvol import Fetcher, Manifest, read_rows, verify
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 DAY0 = dt.datetime(2026, 10, 1, tzinfo=UTC)
 DAY0_MS = int(DAY0.timestamp() * 1000)
 FIRST_MS = DAY0_MS + 3600_000  # the stub has no data before 01:00 on day 0
@@ -167,7 +167,9 @@ def test_refuses_periods_not_yet_published(stub, tmp_path):
     with pytest.raises(ValueError, match="later than now"):
         early.run(["BTC"], plan)
     assert stub.calls == [] and not (tmp_path / "MANIFEST.json").exists()
-    Fetcher(client(stub), tmp_path, tmp_path / "log.txt", clock=lambda: DAY0 + dt.timedelta(days=1, hours=1)).run(["BTC"], plan)
+    Fetcher(client(stub), tmp_path, tmp_path / "log.txt", clock=lambda: DAY0 + dt.timedelta(days=1, hours=1)).run(
+        ["BTC"], plan
+    )
     assert verify(tmp_path) == []
     tomorrow = (dt.datetime.now(UTC) + dt.timedelta(days=1)).date().isoformat()
     with pytest.raises(SystemExit):
@@ -175,17 +177,39 @@ def test_refuses_periods_not_yet_published(stub, tmp_path):
 
 
 def test_manifest_backfills_short_period_fields(tmp_path):
-    old = {"currency": "BTC", "resolution": 1, "rows": 78602, "fetched_at": "2026-11-21T03:06:25Z",
-           "first_ts": 1792548513000, "last_ts": 1792627199000}  # 2026-10-21 02:08:33 .. 23:59:59
-    entries = {"BTC/r1/2026-10-21": {**old, "period": "2026-10-21"},
-               "BTC/r1/2026-10-22": {**old, "period": "2026-10-22", "first_ts": 1792627200000,
-                                     "last_ts": 1792713599000},
-               "BTC/r60/2026-03-01": {"currency": "BTC", "resolution": 60, "period": "2026-03-01", "rows": 0,
-                                      "fetched_at": "2026-11-21T03:06:25Z", "file": None},
-               "BTC/r3600/2026-02": {**old, "resolution": 3600, "period": "2026-02", "first_ts": 1769904000000,
-                                     "last_ts": 1772319600000}}  # 2026-02-01 00:00 .. 02-28 23:00
+    old = {
+        "currency": "BTC",
+        "resolution": 1,
+        "rows": 78602,
+        "fetched_at": "2026-11-21T03:06:25Z",
+        "first_ts": 1792548513000,
+        "last_ts": 1792627199000,
+    }  # 2026-10-21 02:08:33 .. 23:59:59
+    entries = {
+        "BTC/r1/2026-10-21": {**old, "period": "2026-10-21"},
+        "BTC/r1/2026-10-22": {**old, "period": "2026-10-22", "first_ts": 1792627200000, "last_ts": 1792713599000},
+        "BTC/r60/2026-03-01": {
+            "currency": "BTC",
+            "resolution": 60,
+            "period": "2026-03-01",
+            "rows": 0,
+            "fetched_at": "2026-11-21T03:06:25Z",
+            "file": None,
+        },
+        "BTC/r3600/2026-02": {
+            **old,
+            "resolution": 3600,
+            "period": "2026-02",
+            "first_ts": 1769904000000,
+            "last_ts": 1772319600000,
+        },
+    }  # 2026-02-01 00:00 .. 02-28 23:00
     (tmp_path / "MANIFEST.json").write_text(json.dumps({"entries": entries}))
     m = Manifest(tmp_path)
     got = {k: (e["expected_rows"], e["truncated"]) for k, e in m.entries.items()}
-    assert got == {"BTC/r1/2026-10-21": (86400, True), "BTC/r1/2026-10-22": (86400, False),
-                   "BTC/r60/2026-03-01": (1440, True), "BTC/r3600/2026-02": (28 * 24, False)}
+    assert got == {
+        "BTC/r1/2026-10-21": (86400, True),
+        "BTC/r1/2026-10-22": (86400, False),
+        "BTC/r60/2026-03-01": (1440, True),
+        "BTC/r3600/2026-02": (28 * 24, False),
+    }

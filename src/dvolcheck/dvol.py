@@ -27,7 +27,7 @@ from .deribit_rest import Client
 METHOD = "public/get_volatility_index_data"
 MAX_ROWS = 1000
 HEADER = ["timestamp_ms", "open", "high", "low", "close"]
-UTC = dt.timezone.utc
+UTC = dt.UTC
 # Live, the newest 1 s row lags the clock by about 9 s; refetches 1 h after a day returned identical files.
 PUBLISH_LAG = dt.timedelta(hours=1)
 EDGE_SLACK_MS = 60_000  # missing edge rows tolerated before a period counts as truncated (normal gaps)
@@ -123,9 +123,12 @@ class Manifest:
                 res = e["resolution"]
                 start, end = period_bounds(res, e["period"])
                 head = {k: e[k] for k in ("currency", "resolution", "period", "rows")}
-                self.entries[key] = {**head, "expected_rows": (end - start) // (res * 1000),
-                                     "truncated": is_truncated(res, start, end, e.get("first_ts"), e.get("last_ts")),
-                                     **e}
+                self.entries[key] = {
+                    **head,
+                    "expected_rows": (end - start) // (res * 1000),
+                    "truncated": is_truncated(res, start, end, e.get("first_ts"), e.get("last_ts")),
+                    **e,
+                }
 
     def put(self, key: str, entry: dict) -> None:
         with self.lock:
@@ -225,11 +228,15 @@ class Fetcher:
             for line in f:
                 ts = int(line.split(",", 1)[0])
                 rows[ts] = line  # a page re-fetched after a crash overwrites its duplicate
-        entry = {"currency": currency, "resolution": resolution, "period": name, "rows": len(rows),
-                 "expected_rows": (end_ms - start_ms) // (resolution * 1000),
-                 "truncated": is_truncated(resolution, start_ms, end_ms, min(rows, default=None),
-                                           max(rows, default=None)),
-                 "fetched_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        entry = {
+            "currency": currency,
+            "resolution": resolution,
+            "period": name,
+            "rows": len(rows),
+            "expected_rows": (end_ms - start_ms) // (resolution * 1000),
+            "truncated": is_truncated(resolution, start_ms, end_ms, min(rows, default=None), max(rows, default=None)),
+            "fetched_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
         if rows:
             out = d / f"{name}.csv.gz"
             tmp = d / f"{name}.csv.gz.tmp"
@@ -242,15 +249,24 @@ class Fetcher:
                 w.detach()
             os.replace(tmp, out)
             first, last = min(rows), max(rows)
-            entry.update(file=out.relative_to(self.raw).as_posix(), bytes=out.stat().st_size,
-                         sha256=sha256_file(out), first_ts=first, last_ts=last,
-                         first_utc=_iso(first), last_utc=_iso(last))
+            entry.update(
+                file=out.relative_to(self.raw).as_posix(),
+                bytes=out.stat().st_size,
+                sha256=sha256_file(out),
+                first_ts=first,
+                last_ts=last,
+                first_utc=_iso(first),
+                last_utc=_iso(last),
+            )
         else:
             entry.update(file=None)
         self.manifest.put(key, entry)
         part.unlink()
         done_path.unlink()
-        self.log(f"{key} rows={len(rows)}{' TRUNCATED' if entry['truncated'] else ''} calls={calls} total_calls={self.client.calls} retries={self.client.retries}")
+        flag = " TRUNCATED" if entry["truncated"] else ""
+        self.log(
+            f"{key} rows={len(rows)}{flag} calls={calls} total_calls={self.client.calls} retries={self.client.retries}"
+        )
 
     def run(self, currencies, plan) -> None:
         """plan: list of (resolution, since, until). One thread per currency; the rate limit is shared.
@@ -271,7 +287,9 @@ class Fetcher:
         with ThreadPoolExecutor(len(currencies)) as ex:
             for f in [ex.submit(one, c) for c in currencies]:
                 f.result()
-        self.log(f"all finished in {time.monotonic() - t0:.0f}s, calls={self.client.calls} retries={self.client.retries}")
+        self.log(
+            f"all finished in {time.monotonic() - t0:.0f}s, calls={self.client.calls} retries={self.client.retries}"
+        )
 
 
 def verify(data_dir: Path) -> list[str]:

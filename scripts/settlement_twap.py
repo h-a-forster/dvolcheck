@@ -8,7 +8,7 @@ import datetime as dt
 import gzip
 import statistics as st
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 DELIVERY = 37.297
 rows = {}
 with gzip.open("data/raw/BTC/r1/2026-10-28.csv.gz", "rt") as f:

@@ -3,6 +3,7 @@
 ## Verify
 - `uv run --python 3.13 pytest -q` (stub HTTP server, never the network).
 - `uv run --python 3.13 dvolcheck verify` exits non-zero if any file in `data/raw/` differs from `data/MANIFEST.json`.
+- `uvx ruff check src tests scripts` and `uvx ruff format --check src tests scripts`.
 
 ## Invariants
 - `data/MANIFEST.json` is the fetch state: a period listed there is done (file null = Deribit had no rows). Only whole

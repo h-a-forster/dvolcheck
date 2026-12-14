@@ -9,8 +9,9 @@ import pytest
 from dvolcheck import black
 
 
-@pytest.mark.parametrize("x, expected", [(0, 0.5), (1.96, 0.9750021048517795), (-3, 0.0013498980316300946),
-                                         (-8, 6.220960574271785e-16)])
+@pytest.mark.parametrize(
+    "x, expected", [(0, 0.5), (1.96, 0.9750021048517795), (-3, 0.0013498980316300946), (-8, 6.220960574271785e-16)]
+)
 def test_ncdf_known_values(x, expected):
     assert black.ncdf(float(x)) == pytest.approx(expected, rel=1e-14)
     assert float(black.ncdf(F(x))) == pytest.approx(expected, rel=1e-14)
@@ -19,7 +20,7 @@ def test_ncdf_known_values(x, expected):
 def test_ncdf_fraction_precision():
     # 50 digits: N(x) + N(-x) is 1 within 1e-48 although each side is evaluated on its own
     for x in (F("0.3"), F("2.5"), F(7)):
-        assert abs(black.ncdf(x) + black.ncdf(-x) - 1) < F(1, 10 ** 48)
+        assert abs(black.ncdf(x) + black.ncdf(-x) - 1) < F(1, 10**48)
     assert black.ncdf(F(0)) == F(1, 2)
     assert black.ncdf(F(20)) == 1 and black.ncdf(F(-20)) == 0  # tail below 1e-52
 
