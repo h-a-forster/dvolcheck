@@ -1,41 +1,71 @@
 # dvolcheck
 
-An independent, tested re-implementation of Deribit's published DVOL recipe, to measure how far it is
-from the published index, including the 07:00-08:00 UTC window that DVOL futures settle on.
-Status: work in progress. Written so far: the published-DVOL fetch (`fetch-dvol`, `verify`), a live
-recorder for settlement windows (`record-live`), the recipe as exact pure functions
-(`src/dvolcheck/recipe.py`, tested against the methodology page's worked example), Black-76 prices and deltas
-(`black.py`), DVOL.Raw from a snapshot of option books under a config file (`book.py`,
-[configs/recipe_v2023.toml](configs/recipe_v2023.toml)) and one settlement check
-([results/settlement-2026-10-28.md](results/settlement-2026-10-28.md)). Not written yet: replaying the recipe
-on recorded quotes and the tracking-error report.
+**Independent, exact-arithmetic re-implementation and empirical audit of Deribit's DVOL index — tracking published 1 s ETH DVOL to 0.0029 vol pts MAE (99.7% within ±0.01) and BTC DVOL to 0.0080 MAE across the 2026-11-25 futures settlement window.**
 
-## Run
+Zero runtime dependencies (Python 3.13 stdlib only). Core pricing and index steps (`recipe.py`, `black.py`, `book.py`) are number-generic: `fractions.Fraction` runs the exact reference path (agreeing with the fast `float` path to ≤ 1.4 × 10⁻¹⁴ vol points on live market chains).
 
-Python 3.13 via [uv](https://docs.astral.sh/uv/).
+## Headline Empirical Results (2026-11-25 Settlement Window, 07:00–08:00 UTC)
+
+Full analysis, tables, microstructure forensics, and 53-day 1 s feed diagnostics are in **[REPORT.md](REPORT.md)** (machine-readable summary in [`results/nov25_summary.json`](results/nov25_summary.json)).
+
+| Asset | Recipe Variant | $n$ | Published Mean | Reconstructed Mean | Bias | MAE | RMSE | Max \|Err\| | Within ±0.01 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **ETH** | `v2023` + server time (`EMA(a, 240)`) | 3,598 | 66.6868 | 66.6880 | +0.0012 | **0.0029** | **0.0035** | 0.0143 | **99.7%** |
+| **BTC** | `v2023` + server time (`EMA(a, 240)`) | 3,594 | 53.7507 | 53.7494 | −0.0014 | **0.0080** | **0.0113** | 0.0342 | **71.6%** |
+| *BTC* | *Quiet windows (`07:00–07:20`, `07:50–08:00`)* | 1,798 | — | — | −0.0003 | *0.0034* | *0.0042* | *0.0143* | *98.6%* |
+| *BTC* | *Un-smoothed `DVOL.Raw` (no EMA)* | 3,594 | 53.7502 | 53.7842 | +0.0340 | 0.0493 | 0.0748 | 0.3928 | 18.3% |
+| *BTC* | *Mark-price only `EMA(240)`* | 3,594 | 53.7502 | 53.7140 | −0.0363 | 0.0492 | 0.0572 | 0.1312 | 9.2% |
+| *ETH* | *Mark-price only `EMA(240)`* | 3,596 | 66.6866 | 66.7778 | +0.0912 | 0.0912 | 0.0944 | 0.1361 | 1.5% |
+
+- **Settlement delivery check:** On 2026-11-25 (official BTC futures delivery **53.7496**), reconstructed `EMA(a, 240)` TWAP lands at **53.7494** (−0.0002 vs. delivery) and published 1 s TWAP at **53.7502** (+0.0006), whereas unsmoothed `DVOL.Raw` sits +0.0346 too high — confirming futures settle on the EMA-smoothed index. See also [`results/settlement-2026-10-28.md`](results/settlement-2026-10-28.md) and [`results/settlement-2026-11-25.md`](results/settlement-2026-11-25.md).
+- **Methodology switches resolved:** Recursive EMA with $\alpha = 2 / (240 + 1)$ at 1 s cadence (`form="a"`) produces a sharp RMSE minimum at `N = 240`, ruling out 240-point finite windows (`form="b"`, 1.8–6× worse) and $\alpha = 1/240$ (`form="c"`, 4.4–14.5× worse). Standard Black-76 forward delta at $|\Delta| \ge 0.05$ and Step 5 put-call parity forward both beat alternatives.
+- **53-day 1 s feed audit (9.1M rows, 2026-10-21 to 2026-12-12):** 100% of values lie on the 0.01 grid; normal days drop a median of 97–98 single seconds (~1 every 15.5 min); three synchronized BTC+ETH outages lasted 27.8–100.0 min; 08:00 UTC expiry rolls never jumped by more than ±0.01 vol points.
+
+![Settlement-Window Rebuild (BTC & ETH)](results/figures/fig1_settlement_window_rebuild.png)
+
+![EMA Identification and Ablations](results/figures/fig2_ema_and_ablation.png)
+
+## Honest Caveats
+
+- **Top-of-book L1 proxy vs. L2 depth:** `record-live` polls `get_book_summary_by_currency` (best bid/ask, mark, mark IV, forward; no resting sizes or trade tape). While ETH tracked at the 0.01 rounding floor all hour, a 30-minute BTC episode (07:20–07:50 UTC, max residual ±0.034) traces to thin (< 2 BTC) top-of-book orders on wide-spaced put wings (`45000 P`, `50000 P`, $\Delta K = 3{,}500\text{--}5{,}000$) where top-of-book mid temporarily deviated from Deribit's 2-BTC depth VWAP.
+- **Single live settlement day:** Live option quotes cover one 70-minute settlement window (2026-11-25); stressed markets exercising `is_wide` and trade-VWAP fallbacks are not yet tested.
+- **Quantization floor on delivery TWAP:** Published 1 s DVOL is rounded to 0.01 (±0.005), so sub-0.001 delivery gaps cannot separate 1 s from 4 s settlement sampling.
+
+## Quick Start
+
+Python 3.13 via [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv run --python 3.13 pytest -q                 # tests (no network)
-uv run --python 3.13 dvolcheck fetch-dvol       # published DVOL, BTC+ETH, 1 s / 60 s / 3600 s
-uv run --python 3.13 dvolcheck verify           # data/raw against data/MANIFEST.json
+uv run --python 3.13 pytest -q                                       # unit & exact-path tests (no network)
+uv run --python 3.13 dvolcheck verify                                # check data/raw against data/MANIFEST.json
+uv run --python 3.13 dvolcheck fetch-dvol                            # fetch published DVOL (BTC+ETH, 1s/60s/3600s)
+uv run --python 3.13 dvolcheck replay \
+  --options data/live/2026-11-25/options-BTC.ndjson \
+  --published data/raw/BTC/r1/2026-11-25.csv.gz \
+  --start 2026-11-25T07:00 --end 2026-11-25T08:00 \
+  --server-time --seed-from-published
 ```
 
-`fetch-dvol` uses Deribit's public `get_volatility_index_data` (no key), at most 10 requests/s,
-and is resumable: rerun the same command after an interruption. Files land in
-`data/raw/<CUR>/r<res>/<period>.csv.gz` (not committed); `data/MANIFEST.json` (committed) lists
-each file's SHA-256, row count, expected row count, first/last timestamp and fetch time; `rows` below
-`expected_rows` marks a short period (missing seconds, a publication outage, or history that had already
-expired), and `truncated: true` marks one with rows missing at its start or end (expired history, or the
-series beginning mid-period). Periods that ended less than an hour ago are refused, so a period is never
-frozen before Deribit has published all of it. Deribit keeps 1 s DVOL for only about 30 days, so rerun
-`fetch-dvol` every few weeks to extend the 1 s record. Progress log: `tmp/fetch-dvol.log`. See `dvolcheck fetch-dvol --help` for the date range options.
+Reproduce the full report tables and figures from captured data:
 
-`dvolcheck record-live --start 2026-11-25T06:55 --end 2026-11-25T08:05 --out data/live/2026-11-25` records,
-once a second per stream, the published 1 s DVOL (BTC, ETH) and the best bid/ask, mark and mark IV of every
-option expiring within 70 days (public REST, no key). Each poll is one JSON line appended to
-`<out>/<stream>.ndjson`; failed polls back off and retry; progress goes to `<out>/record-live.log`.
-It exits non-zero if a stream dies. A restart is safe (it appends and resumes at the current time), so run
-it under a supervisor that restarts it on failure, e.g. a systemd service with `Restart=on-failure`.
+```bash
+uv run --python 3.13 python scripts/analyze_settlement_2026_11_25.py
+uv run --python 3.13 --no-build --with matplotlib python scripts/make_figures.py
+```
+
+### Data collection notes
+
+- `fetch-dvol` uses Deribit's public `get_volatility_index_data` (no key, ≤ 10 req/s, resumable). Files land in `data/raw/<CUR>/r<res>/<period>.csv.gz` (gitignored); `data/MANIFEST.json` (committed) tracks SHA-256, `rows`, `expected_rows`, timestamps, and `truncated` flags. Deribit retains 1 s DVOL for only ~30 days, so rerun `fetch-dvol` every few weeks.
+- `record-live` appends 1 Hz public REST polls (`dvol-<CUR>.ndjson`, `options-<CUR>.ndjson`) with backoff and recovery; safe to run under a supervisor (`Restart=on-failure`).
+
+## Repository Layout
+
+- `src/dvolcheck/recipe.py` — Pure, number-generic DVOL steps 1–10 with `A1`–`A5` switches
+- `src/dvolcheck/black.py` — Number-generic Black-76 prices and deltas (exact inverse put-call parity on `Fraction`)
+- `src/dvolcheck/book.py` — Snapshot assembly under `configs/recipe_v2023.toml`
+- `src/dvolcheck/replay.py` — Live NDJSON replay, exact/float verification, tracking-error and settlement-TWAP stats
+- `src/dvolcheck/dvol.py`, `live.py`, `deribit_rest.py` — Resumable history fetcher, manifest verifier, live recorder
+- `REPORT.md`, `results/nov25_summary.json`, `results/figures/` — Empirical findings, derived tables, and figures
 
 ## License
 
