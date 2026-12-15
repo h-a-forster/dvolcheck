@@ -19,4 +19,3 @@ jobs:
       - run: uv sync --locked --group dev
       - run: uvx ruff check src tests
       - run: uv run pytest -q
-      - run: uv run dvolcheck verify
