@@ -169,3 +169,41 @@ def test_tracking_stats_and_settlement_twaps():
     assert missing == ["07:01:40"]
     assert len(rows) == 6
     assert rows[0]["points"] == 3599 and rows[1]["points"] == 3600
+
+
+def test_replay_loaders_tolerate_torn_and_merged_ndjson(tmp_path):
+    t0, opt_path, _, dvol_ndjson = _write_synthetic_capture(tmp_path)
+
+    # Corrupt dvol NDJSON: merge lines 0+1, prepend torn prefix to line 2, append torn trailing line
+    d_lines = dvol_ndjson.read_text(encoding="utf-8").splitlines()
+    corrupt_dvol = tmp_path / "dvol-corrupt.ndjson"
+    corrupt_dvol.write_text(
+        "\n".join(
+            [
+                d_lines[0] + d_lines[1],
+                '{"t_req_ms":1,"data":[[999' + d_lines[2],
+                *d_lines[3:],
+                '{"t_req_ms":9999999999999,"data":[[123',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pub = replay.load_published_ndjson(corrupt_dvol)
+    assert len(pub) == 90 and pub[t0] == 52.0
+
+    # Corrupt options NDJSON: merge lines 0+1, prepend torn prefix to line 2, append torn trailing line
+    o_lines = opt_path.read_text(encoding="utf-8").splitlines()
+    corrupt_opts = tmp_path / "options-corrupt.ndjson"
+    corrupt_opts.write_text(
+        "\n".join(
+            [
+                o_lines[0] + o_lines[1],
+                '{"t_req_ms":1,"rows":[["BTC-25DEC26' + o_lines[2],
+                *o_lines[3:],
+                '{"t_req_ms":9999999999999,"rows":[["BTC',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    snaps = list(replay.iter_snapshots(corrupt_opts))
+    assert len(snaps) == 90 and snaps[0].t_req_s == t0 and snaps[-1].t_req_s == t0 + 89

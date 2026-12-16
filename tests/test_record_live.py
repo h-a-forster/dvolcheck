@@ -177,3 +177,125 @@ def test_record_live_dead_stream_fails_the_process(tmp_path):
         assert "dvol-BTC died:" in (out / "record-live.log").read_text()
     finally:
         srv.shutdown()
+
+
+def test_repair_ndjson_tail_and_iter_ndjson_cases(tmp_path):
+    # Clean file ending in newline is untouched
+    clean = tmp_path / "clean.ndjson"
+    clean.write_text('{"t_req_ms":1,"data":[]}\n', encoding="utf-8")
+    assert live.repair_ndjson_tail(clean) is None
+
+    # Torn trailing line in a >64 KiB file (exercises chunked reverse scan)
+    big = tmp_path / "big.ndjson"
+    pad = "x" * 70000
+    good_line = json.dumps({"t_req_ms": 1, "pad": pad}, separators=(",", ":"))
+    big.write_text(good_line + '\n{"t_req_ms":2,"data":[[100', encoding="utf-8")
+    msg = live.repair_ndjson_tail(big)
+    assert msg is not None and "truncated" in msg
+    assert big.read_text(encoding="utf-8") == good_line + "\n"
+
+    # Complete trailing JSON missing newline is preserved with newline appended
+    no_nl = tmp_path / "nonl.ndjson"
+    no_nl.write_text('{"t_req_ms":1,"data":[]}\n{"t_req_ms":2,"data":[]}', encoding="utf-8")
+    msg = live.repair_ndjson_tail(no_nl)
+    assert msg is not None and "missing newline" in msg
+    assert [json.loads(x)["t_req_ms"] for x in no_nl.read_text(encoding="utf-8").splitlines()] == [1, 2]
+
+    # Merged / torn-prefix trailing line without newline is split & recovered
+    merged_tail = tmp_path / "merged_tail.ndjson"
+    merged_tail.write_text(
+        '{"t_req_ms":1,"data":[[100{"t_req_ms":2,"data":[]}{"t_req_ms":3,"data":[]}',
+        encoding="utf-8",
+    )
+    msg = live.repair_ndjson_tail(merged_tail)
+    assert msg is not None and "2 record(s)" in msg
+    assert [json.loads(x)["t_req_ms"] for x in merged_tail.read_text(encoding="utf-8").splitlines()] == [2, 3]
+
+    # Invalid UTF-8 bytes in torn tail are truncated cleanly
+    bad_utf8 = tmp_path / "bad_utf8.ndjson"
+    bad_utf8.write_bytes(b'{"t_req_ms":1,"data":[]}\n{"t_req_ms":2,"bad":"\xe2\x82')
+    msg = live.repair_ndjson_tail(bad_utf8, required_keys=("t_req_ms",))
+    assert msg is not None and "truncated" in msg
+    assert bad_utf8.read_bytes() == b'{"t_req_ms":1,"data":[]}\n'
+
+    # Torn tail ending on a nested dict is truncated (not mistaken for a top-level record)
+    nested_tail = tmp_path / "nested_tail.ndjson"
+    nested_tail.write_text('{"t_req_ms":1,"data":[]}\n{"t_req_ms":2,"meta":{"nested":1}', encoding="utf-8")
+    msg = live.repair_ndjson_tail(nested_tail, required_keys=("t_req_ms",))
+    assert msg is not None and "truncated" in msg
+    assert nested_tail.read_text(encoding="utf-8") == '{"t_req_ms":1,"data":[]}\n'
+
+    # iter_ndjson recovers merged valid lines, torn+valid, valid+torn, and skips pure torn/nested-dict/blank/bad-utf8
+    mixed = tmp_path / "mixed.ndjson"
+    mixed.write_bytes(
+        b"\n"
+        b'{"t_req_ms":1,"data":[]}\n'
+        b'{"t_req_ms":2,"data":[]}{"t_req_ms":3,"data":[]}\n'
+        b'{"t_req_ms":4,"data":[[100{"t_req_ms":5,"data":[]}\n'
+        b'{"t_req_ms":6,"data":[]}{"t_req_ms":7,"da\n'
+        b'{"t_req_ms":8,"meta":{"nested":1}\n'
+        b'{"t_req_ms":9,"bad":"\xe2\x82\n'
+        b'{"t_req_ms":10,"data":[[100'
+    )
+    recs = list(live.iter_ndjson(mixed, required_keys=("t_req_ms", "data")))
+    assert [r["t_req_ms"] for r in recs] == [1, 2, 3, 5, 6]
+
+
+def test_record_live_reopen_repairs_torn_and_unterminated_tails(tmp_path):
+    srv = serve({"calls": 0, "down_until": 0})
+    try:
+        out = tmp_path / "live"
+        out.mkdir()
+        dvol_path = out / "dvol-BTC.ndjson"
+        opts_path = out / "options-BTC.ndjson"
+        # Pre-seed dvol with a torn trailing line and options with an unterminated complete line
+        dvol_path.write_text('{"t_req_ms":1,"t_recv_ms":2,"data":[]}\n{"t_req_ms":3,"data":[[100', encoding="utf-8")
+        opts_path.write_text('{"t_req_ms":1,"t_recv_ms":2,"fields":[],"rows":[]}', encoding="utf-8")
+        assert record(srv, out, seconds=1.0) == 0
+        # Every line in both files must be valid JSON (no merged lines)
+        dvol_lines = [json.loads(x) for x in dvol_path.read_text(encoding="utf-8").splitlines()]
+        opts_lines = [json.loads(x) for x in opts_path.read_text(encoding="utf-8").splitlines()]
+        assert dvol_lines[0]["t_req_ms"] == 1 and len(dvol_lines) >= 2
+        assert opts_lines[0]["t_req_ms"] == 1 and len(opts_lines) >= 2
+        log = (out / "record-live.log").read_text(encoding="utf-8")
+        assert "dvol-BTC truncated" in log
+        assert "options-BTC added missing newline" in log
+    finally:
+        srv.shutdown()
+
+
+def test_record_live_partial_write_rolled_back_on_error(tmp_path, monkeypatch):
+    failures = {"left": 1}
+
+    class PartialDiskFull:
+        def __init__(self, f):
+            self.f = f
+
+        def write(self, s):
+            if self.f.name.endswith("dvol-BTC.ndjson") and failures["left"]:
+                failures["left"] -= 1
+                self.f.write(s[:15])  # leave a torn prefix before raising ENOSPC
+                self.f.flush()
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return self.f.write(s)
+
+        def __getattr__(self, k):
+            return getattr(self.f, k)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return self.f.__exit__(*a)
+
+    monkeypatch.setattr(live, "open", lambda *a, **k: PartialDiskFull(open(*a, **k)), raising=False)  # noqa: SIM115
+    srv = serve({"calls": 0, "down_until": 0})
+    try:
+        out = tmp_path / "live"
+        assert record(srv, out, seconds=1.5) == 0
+        lines = (out / "dvol-BTC.ndjson").read_text(encoding="utf-8").splitlines()
+        assert lines
+        parsed = [json.loads(x) for x in lines]
+        assert all("t_req_ms" in r and "data" in r for r in parsed)
+    finally:
+        srv.shutdown()
