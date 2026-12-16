@@ -12,7 +12,6 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import gzip
-import json
 import math
 import statistics as st
 from collections import Counter, deque
@@ -51,11 +50,9 @@ def load_published_csv(path: Path | str) -> dict[int, float]:
 def load_published_ndjson(path: Path | str) -> dict[int, float]:
     """Load `dvol-<CUR>.ndjson` into `{epoch_s: close}` (deduped by timestamp)."""
     out: dict[int, float] = {}
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            obj = json.loads(line)
-            for row in obj.get("data", ()):
-                out[int(row[0]) // 1000] = float(row[4])
+    for obj in live.iter_ndjson(path, required_keys=("data",)):
+        for row in obj.get("data", ()):
+            out[int(row[0]) // 1000] = float(row[4])
     return out
 
 
@@ -89,62 +86,60 @@ def iter_snapshots(
     mark_hist: dict[str, deque[tuple[int, float]]] = {}
     exp_cache: dict[str, int] = {}
 
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            obj = json.loads(line)
-            now_s = int(obj["t_req_ms"]) // 1000
-            chains: dict[int, list[OptionRow]] = {}
-            underlyings: dict[int, float] = {}
-            cts_vals: list[int] = []
+    for obj in live.iter_ndjson(path, required_keys=("t_req_ms", "rows")):
+        now_s = int(obj["t_req_ms"]) // 1000
+        chains: dict[int, list[OptionRow]] = {}
+        underlyings: dict[int, float] = {}
+        cts_vals: list[int] = []
 
-            for row in obj["rows"]:
-                name, bid, ask, mark, iv, up, _uidx, _ir, cts = row
-                parts = name.split("-")
-                if len(parts) != 4 or parts[3] not in ("C", "P"):
-                    continue
-                exp_str = parts[1]
-                if expiries is not None and exp_str not in expiries:
-                    continue
-                exp = exp_cache.get(exp_str)
-                if exp is None:
-                    exp = int(live.expiry_of(name).timestamp())
-                    exp_cache[exp_str] = exp
-                if mark is None or iv is None or up is None or iv <= 0 or up <= 0:
-                    continue
-                mark_f = float(mark)
-                up_f = float(up)
-                iv_f = float(iv) / 100.0
-                h = mark_hist.setdefault(name, deque())
-                h.append((now_s, mark_f))
-                while h and now_s - h[0][0] > hi_delay + 5:
-                    h.popleft()
-                past_m = None
-                for ts, mv in reversed(h):
-                    dt_s = now_s - ts
-                    if lo_delay <= dt_s <= hi_delay:
-                        past_m = mv
-                        break
-                    if dt_s > hi_delay:
-                        break
-                chains.setdefault(exp, []).append(
-                    OptionRow(
-                        name=name,
-                        strike=int(parts[2]),
-                        kind=parts[3],
-                        bid=None if bid is None else float(bid),
-                        ask=None if ask is None else float(ask),
-                        mark=mark_f,
-                        mark_iv=iv_f,
-                        underlying_price=up_f,
-                        past_mark=past_m,
-                    )
+        for row in obj["rows"]:
+            name, bid, ask, mark, iv, up, _uidx, _ir, cts = row
+            parts = name.split("-")
+            if len(parts) != 4 or parts[3] not in ("C", "P"):
+                continue
+            exp_str = parts[1]
+            if expiries is not None and exp_str not in expiries:
+                continue
+            exp = exp_cache.get(exp_str)
+            if exp is None:
+                exp = int(live.expiry_of(name).timestamp())
+                exp_cache[exp_str] = exp
+            if mark is None or iv is None or up is None or iv <= 0 or up <= 0:
+                continue
+            mark_f = float(mark)
+            up_f = float(up)
+            iv_f = float(iv) / 100.0
+            h = mark_hist.setdefault(name, deque())
+            h.append((now_s, mark_f))
+            while h and now_s - h[0][0] > hi_delay + 5:
+                h.popleft()
+            past_m = None
+            for ts, mv in reversed(h):
+                dt_s = now_s - ts
+                if lo_delay <= dt_s <= hi_delay:
+                    past_m = mv
+                    break
+                if dt_s > hi_delay:
+                    break
+            chains.setdefault(exp, []).append(
+                OptionRow(
+                    name=name,
+                    strike=int(parts[2]),
+                    kind=parts[3],
+                    bid=None if bid is None else float(bid),
+                    ask=None if ask is None else float(ask),
+                    mark=mark_f,
+                    mark_iv=iv_f,
+                    underlying_price=up_f,
+                    past_mark=past_m,
                 )
-                underlyings[exp] = up_f
-                if cts is not None:
-                    cts_vals.append(int(cts))
+            )
+            underlyings[exp] = up_f
+            if cts is not None:
+                cts_vals.append(int(cts))
 
-            t_server_s = int(st.median(cts_vals)) // 1000 if cts_vals else now_s
-            yield Snapshot(now_s, t_server_s, chains, underlyings)
+        t_server_s = int(st.median(cts_vals)) // 1000 if cts_vals else now_s
+        yield Snapshot(now_s, t_server_s, chains, underlyings)
 
 
 def _num_val(x: float | int, num: type):

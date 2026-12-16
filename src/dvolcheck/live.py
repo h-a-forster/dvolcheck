@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from .deribit_rest import Client
@@ -44,6 +46,140 @@ def expiry_of(instrument: str) -> dt.datetime:
     d = instrument.split("-")[1]
     day, mon, yy = int(d[:-5]), MONTHS[d[-5:-2]], int(d[-2:])
     return dt.datetime(2000 + yy, mon, day, 8, tzinfo=UTC)
+
+
+def _matches_keys(obj: object, required_keys: tuple[str, ...]) -> bool:
+    return isinstance(obj, dict) and all(k in obj for k in required_keys)
+
+
+def _decode_sequence(s: str, start: int, decoder: json.JSONDecoder) -> tuple[list[object], int]:
+    objs: list[object] = []
+    pos = start
+    n = len(s)
+    while pos < n:
+        while pos < n and s[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        try:
+            obj, end = decoder.raw_decode(s, pos)
+        except json.JSONDecodeError:
+            break
+        objs.append(obj)
+        pos = end
+    return objs, pos
+
+
+def _recover_after_torn_prefix(
+    s: str,
+    start: int,
+    decoder: json.JSONDecoder,
+    required_keys: tuple[str, ...],
+) -> list[dict]:
+    n = len(s)
+    idx = s.find("{", 1 if start == 0 else start)
+    while idx != -1:
+        objs, end = _decode_sequence(s, idx, decoder)
+        if objs and end == n:
+            matched = [o for o in objs if _matches_keys(o, required_keys)]
+            if matched:
+                return matched
+        idx = s.find("{", idx + 1)
+    return []
+
+
+def _recover_ndjson_line(s: str, required_keys: tuple[str, ...] = ()) -> list[dict]:
+    """Recover complete JSON object(s) from a malformed or merged NDJSON line."""
+    decoder = json.JSONDecoder()
+    objs, end = _decode_sequence(s, 0, decoder)
+    if objs:
+        recovered = [o for o in objs if _matches_keys(o, required_keys)]
+        if end < len(s):
+            recovered.extend(_recover_after_torn_prefix(s, end, decoder, required_keys))
+        return recovered
+    return _recover_after_torn_prefix(s, 0, decoder, required_keys)
+
+
+def iter_ndjson(
+    path: Path | str,
+    *,
+    required_keys: tuple[str, ...] = (),
+) -> Iterator[dict]:
+    """Yield JSON object records from an NDJSON file, tolerating torn or merged lines."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError:
+                yield from _recover_ndjson_line(s, required_keys)
+            else:
+                if _matches_keys(obj, required_keys):
+                    yield obj
+
+
+def repair_ndjson_tail(
+    path: Path | str,
+    *,
+    required_keys: tuple[str, ...] = (),
+) -> str | None:
+    """Repair an unterminated or torn trailing line before appending to an NDJSON file.
+
+    Returns a short human-readable description if the file was modified, else None.
+    """
+    p = Path(path)
+    if not p.exists():
+        return None
+    with open(p, "r+b") as f:
+        size = f.seek(0, os.SEEK_END)
+        if size == 0:
+            return None
+        f.seek(size - 1)
+        if f.read(1) == b"\n":
+            return None
+        pos = size
+        tail_start = 0
+        chunk_size = 65536
+        while pos > 0:
+            read_size = min(chunk_size, pos)
+            pos -= read_size
+            f.seek(pos)
+            chunk = f.read(read_size)
+            nl = chunk.rfind(b"\n")
+            if nl != -1:
+                tail_start = pos + nl + 1
+                break
+        f.seek(tail_start)
+        tail = f.read(size - tail_start)
+        tail_len = len(tail)
+        try:
+            text = tail.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            text = ""
+        recovered: list[dict] = []
+        if text:
+            try:
+                obj = json.loads(text)
+            except json.JSONDecodeError:
+                recovered = _recover_ndjson_line(text, required_keys)
+            else:
+                if _matches_keys(obj, required_keys):
+                    f.seek(size)
+                    f.write(b"\n")
+                    f.flush()
+                    return f"added missing newline after {tail_len}-byte trailing record in {p.name}"
+        f.seek(tail_start)
+        if recovered:
+            rebuilt = "".join(json.dumps(o, separators=(",", ":")) + "\n" for o in recovered).encode("utf-8")
+            f.write(rebuilt)
+            f.truncate()
+            f.flush()
+            return f"repaired {tail_len}-byte trailing line into {len(recovered)} record(s) in {p.name}"
+        f.truncate(tail_start)
+        f.flush()
+        return f"truncated {tail_len} torn trailing byte(s) in {p.name}"
 
 
 class Recorder:
@@ -120,7 +256,11 @@ class Recorder:
 
     def _stream(self, name: str, poll, cur: str) -> None:
         path = self.out / f"{name}.ndjson"
+        repaired = repair_ndjson_tail(path, required_keys=("t_req_ms",))
+        if repaired:
+            self.log(f"{name} {repaired}")
         failures = 0
+        dirty_pos: int | None = None
         end_s = self.end.timestamp()
         with open(path, "a", encoding="utf-8") as f:
             next_t = max(self.clock(), self.start.timestamp())
@@ -134,8 +274,23 @@ class Recorder:
                 try:
                     payload = poll(cur, int(t0 * 1000))
                     rec = {"t_req_ms": int(t0 * 1000), "t_recv_ms": int(self.clock() * 1000), **payload}
-                    f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-                    f.flush()
+                    if dirty_pos is not None:
+                        f.seek(dirty_pos)
+                        f.truncate(dirty_pos)
+                        dirty_pos = None
+                    pos = f.tell()
+                    try:
+                        f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                        f.flush()
+                    except Exception:
+                        dirty_pos = pos
+                        try:
+                            f.seek(pos)
+                            f.truncate(pos)
+                            dirty_pos = None
+                        except Exception:
+                            pass
+                        raise
                 except Exception as e:  # noqa: BLE001 - a recorder must outlive any single failure
                     failures += 1
                     with self._lock:
