@@ -1,5 +1,16 @@
 # dvolcheck
 
+**In plain English:** Deribit (the largest crypto options exchange) publishes a live "fear gauge" called **DVOL** — similar to Wall Street's VIX — along with perpetual futures funding rates and option risk sensitivities (Greeks). Those official numbers settle real futures contracts and determine what traders pay every hour, yet small ambiguities in exchange docs (exact smoothing weights, how deep into the order book prices are sampled, or which option-delta formula filters strikes) can shift the result.
+
+`dvolcheck` rebuilds Deribit's official DVOL index, funding rates, and option Greeks from scratch from raw public order books using exact rational arithmetic and zero external dependencies:
+- **Reproduces live DVOL to 2 decimal places:** Tracks 1-second ETH DVOL to **0.0029 points** (99.7% within ±0.01) and BTC futures settlement delivery within **0.0002 points** (`53.7494` vs. `53.7496`).
+- **Verifies funding & catches hidden quirks:** Proves an exact inverse-perpetual funding conservation law to 15+ decimal places across 60 days and uncovers undocumented 100× rounding differences between BTC and ETH tickers.
+- **Resolves delta & order-book depth rules:** Proves all 294 live option Greeks match standard Black-76 (showing the coin-margined alternative shifts ETH DVOL by **+1.40 points**), and shows that sampling 2-BTC order-book depth cuts live BTC reconstruction error in half (**−52.2%**).
+
+---
+
+## Technical Overview
+
 **Independent, exact-arithmetic re-implementation and empirical audit of Deribit's DVOL index — tracking published 1 s ETH DVOL to 0.0029 vol pts MAE (99.7% within ±0.01) and BTC DVOL to 0.0080 MAE across the 2026-11-25 futures settlement window.**
 
 Zero runtime dependencies (Python 3.13 stdlib only, including a zero-dependency RFC 6455 WebSocket client). Core pricing, index, perpetual funding, and option Greeks steps (`recipe.py`, `black.py`, `book.py`, `funding.py`, `greeks.py`) are number-generic: `fractions.Fraction` runs the exact reference path (agreeing with the fast `float` path to ≤ 1.4 × 10⁻¹⁴ vol points on live L1/L2 DVOL chains, ≤ 1.9 × 10⁻¹⁶ on perpetual funding rates, and ≤ 2.2 × 10⁻¹⁶ on option deltas).
