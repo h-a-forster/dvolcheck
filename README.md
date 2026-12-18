@@ -7,6 +7,19 @@
 - **Verifies funding & catches hidden quirks:** Proves an exact inverse-perpetual funding conservation law to 15+ decimal places across 60 days and uncovers undocumented 100× rounding differences between BTC and ETH tickers.
 - **Resolves delta & order-book depth rules:** Proves all 294 live option Greeks match standard Black-76 (showing the coin-margined alternative shifts ETH DVOL by **+1.40 points**), and shows that sampling 2-BTC order-book depth cuts live BTC reconstruction error in half (**−52.2%**).
 
+<details>
+<summary>Key terms (plain English)</summary>
+
+- **DVOL:** Deribit's 30-day implied volatility index for Bitcoin and Ethereum — a crypto equivalent of the S&P 500 VIX ("fear gauge").
+- **Implied volatility (IV):** How much future price movement is baked into current option prices, expressed as an annualized percentage.
+- **Option Delta (Δ) & Greeks:** Sensitivities measuring how an option's price reacts to underlying price moves (Delta/Gamma), volatility changes (Vega), or time decay (Theta).
+- **Coin-margined (inverse) option:** A crypto option quoted and settled in BTC or ETH rather than USD, which changes the effective hedge ratio ("premium-adjusted delta").
+- **Perpetual funding rate:** Periodic payments between long and short perpetual-futures traders that keep the futures price anchored to spot.
+- **L1 vs. L2 order book:** L1 shows only the single best buy and sell price; L2 shows multiple price levels and how much size is resting at each level.
+- **EMA / TWAP:** Exponential Moving Average (gives more weight to recent seconds) and Time-Weighted Average Price (the average over a settlement window).
+
+</details>
+
 ---
 
 ## Technical Overview
