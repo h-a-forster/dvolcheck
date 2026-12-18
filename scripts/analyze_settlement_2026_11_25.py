@@ -220,6 +220,7 @@ def analyze_live_currency(cur: str) -> tuple[dict, dict]:
         ("forward: underlying_price (skip Step 5 parity)", cfg_f, {"fwd_mode": "underlying"}),
         ("delta: Black-76 using parity forward", cfg_f, {"delta_mode": "b76_fwd"}),
         ("delta: premium-adjusted (inverse)", cfg_f, {"delta_mode": "prem_adj"}),
+        ("delta: symmetric magnitude shrink", cfg_f, {"delta_mode": "prem_adj_shrink"}),
         ("A3: delta_cutoff <= 0.05 (inclusive)", _cfg_with(cfg_f, {("strikes", "delta_inclusive"): True}), {}),
         ("A3: delta_cutoff = 0.04", _cfg_with(cfg_f, {("strikes", "delta_cutoff"): 0.04}), {}),
         ("A3: delta_cutoff = 0.06", _cfg_with(cfg_f, {("strikes", "delta_cutoff"): 0.06}), {}),

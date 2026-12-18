@@ -144,14 +144,72 @@ def test_finite_difference_derivatives(kind):
 
 
 def test_validation_errors():
+    import decimal
+
     with pytest.raises(greeks.GreeksError, match="kind"):
         greeks.compute_greeks(50000.0, 50000.0, 0.5, 0.1, "X")
     with pytest.raises(greeks.GreeksError, match="mix float"):
         greeks.compute_greeks(50000.0, F(50000), 0.5, 0.1, "C")
     with pytest.raises(greeks.GreeksError, match="> 0"):
         greeks.compute_greeks(50000.0, 50000.0, 0.0, 0.1, "C")
+    with pytest.raises(greeks.GreeksError, match="finite"):
+        greeks.compute_greeks(float("inf"), 50000.0, 0.5, 0.1, "C")
+    with pytest.raises(greeks.GreeksError, match="finite"):
+        greeks.compute_greeks(50000.0, float("nan"), 0.5, 0.1, "C")
+    with pytest.raises(greeks.GreeksError, match="finite"):
+        greeks.compute_greeks(decimal.Decimal("Infinity"), F(50000), F("0.5"), F("0.1"), "C")
+    with pytest.raises(greeks.GreeksError, match="boolean"):
+        greeks.compute_greeks(True, 50000, 1, 1, "C")
+    with pytest.raises(greeks.GreeksError, match="finite"):
+        greeks.compute_greeks(50000.0, 50000.0, 0.5, 0.1, "C", days_per_year=float("inf"))
+    with pytest.raises(greeks.GreeksError, match="mix float"):
+        greeks.compute_greeks(F(50000), F(50000), F("0.5"), F("0.1"), "C", days_per_year=365.25)
     with pytest.raises(greeks.GreeksError, match="unit"):
         greeks.vega(50000.0, 50000.0, 0.5, 0.1, unit="eth")
+
+
+def test_extreme_regimes_coin_gamma_sign_and_rho_finite_diff():
+    # Deep ITM call: delta_prem_adj = (K/F) N(d2) falls with F, so gamma_prem_adj < 0!
+    gc_itm = greeks.compute_greeks(50000.0, 15000.0, 0.60, 30.0 / 365.0, "C")
+    assert gc_itm.gamma_prem_adj < 0.0
+    # Deep ITM put: delta_prem_adj = -(K/F) N(-d2) < 0, so gamma_prem_adj = gamma_b76 - delta_pa/F > gamma_b76 > 0!
+    gp_itm = greeks.compute_greeks(1400.0, 5000.0, 0.75, 42.0 / 365.0, "P")
+    assert gp_itm.gamma_prem_adj > gp_itm.gamma_b76 > 0.0
+
+    # Verify d^2(V_coin)/dF^2 = (gamma_b76 - 2*delta_prem_adj/F)/F and both rho_bs & rho_b76 on short T / high IV
+    for f, k, sig, t in (
+        (50000.0, 51000.0, 0.80, 1.0 / (365.0 * 24.0)),
+        (50000.0, 80000.0, 2.50, 60.0 / 365.0),
+    ):
+        for kind in ("C", "P"):
+            g = greeks.compute_greeks(f, k, sig, t, kind)
+            g_ex = greeks.compute_greeks(F(str(f)), F(str(k)), F(str(sig)), F(str(t)), kind)
+            assert g.delta_prem_adj == pytest.approx(float(g_ex.delta_prem_adj), rel=1e-12, abs=1e-15)
+            assert g.gamma_prem_adj == pytest.approx(float(g_ex.gamma_prem_adj), rel=1e-12, abs=1e-15)
+
+            df = f * 1e-4
+            vp = black.price(f + df, k, sig, t, kind, unit="coin")
+            v0 = black.price(f, k, sig, t, kind, unit="coin")
+            vm = black.price(f - df, k, sig, t, kind, unit="coin")
+            assert (vp - 2 * v0 + vm) / (df * df) == pytest.approx(
+                (g.gamma_b76 - 2.0 * g.delta_prem_adj / f) / f, rel=1e-4, abs=1e-12
+            )
+
+            dr = 1e-5
+
+            def _bs(r_val: float, _f=f, _k=k, _sig=sig, _t=t, _kind=kind) -> float:
+                sq = _sig * math.sqrt(_t)
+                d1 = (math.log(_f / _k) + (r_val + 0.5 * _sig * _sig) * _t) / sq
+                d2 = d1 - sq
+                disc = math.exp(-r_val * _t)
+                if _kind == "C":
+                    return _f * black.ncdf(d1) - _k * disc * black.ncdf(d2)
+                return _k * disc * black.ncdf(-d2) - _f * black.ncdf(-d1)
+
+            fd_rho_bs = (_bs(dr) - _bs(-dr)) / (2 * dr * 100.0)
+            fd_rho_b76 = (math.exp(-dr * t) - math.exp(dr * t)) * g.price_usd / (2 * dr * 100.0)
+            assert fd_rho_bs == pytest.approx(g.rho_bs, rel=1e-5, abs=1e-10)
+            assert fd_rho_b76 == pytest.approx(g.rho_b76, rel=1e-5, abs=1e-10)
 
 
 def _serve_greeks_stub():
@@ -276,7 +334,35 @@ def test_live_greeks_audit_and_cli_against_stub(tmp_path, capsys):
         )
         # Re-running offline from --live-snapshot requires no network
         cfg = book.load_config(CONFIG, num=float)
-        rep2 = greeks.audit_live_snapshot(json.loads(snap_path.read_text(encoding="utf-8")), cfg, exact_check=False)
+        snap_doc = json.loads(snap_path.read_text(encoding="utf-8"))
+        rep2 = greeks.audit_live_snapshot(snap_doc, cfg, exact_check=False)
         assert rep2["currencies"]["BTC"]["n_options"] == btc["n_options"]
+
+        # Crossed best_bid > best_ask must fall back to mark_price rather than returning a bogus mid
+        btc_blk = snap_doc["currencies"]["BTC"]
+        crossed_opts = [dict(o) for o in btc_blk["options"]]
+        target = crossed_opts[len(crossed_opts) // 2]
+        target["best_bid_price"] = round(target["mark_price"] + 0.05, 4)
+        target["best_ask_price"] = round(max(0.0005, target["mark_price"] - 0.05), 4)
+        no_quote_opts = [dict(o) for o in btc_blk["options"]]
+        no_quote_opts[len(no_quote_opts) // 2]["best_bid_price"] = None
+        no_quote_opts[len(no_quote_opts) // 2]["best_ask_price"] = None
+        v_cross, _, _ = greeks._eval_chain_dvol_for_delta_mode(
+            crossed_opts,
+            int(btc_blk["snapshot_s"]),
+            int(btc_blk["near_expiry_s"]),
+            int(btc_blk["far_expiry_s"]),
+            cfg,
+            "b76",
+        )
+        v_mark, _, _ = greeks._eval_chain_dvol_for_delta_mode(
+            no_quote_opts,
+            int(btc_blk["snapshot_s"]),
+            int(btc_blk["near_expiry_s"]),
+            int(btc_blk["far_expiry_s"]),
+            cfg,
+            "b76",
+        )
+        assert v_cross == pytest.approx(v_mark, abs=1e-12)
     finally:
         srv.shutdown()

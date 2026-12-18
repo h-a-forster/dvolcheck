@@ -53,20 +53,33 @@ def _validate_kind(kind: str) -> str:
 
 
 def _prepare_inputs(fwd, strike, sigma, t):
-    """Validate positive inputs and dispatch to either fast float or exact Fraction path."""
+    """Validate positive finite inputs and dispatch to either fast float or exact Fraction path."""
     vals = (fwd, strike, sigma, t)
+    if any(isinstance(v, bool) for v in vals):
+        raise GreeksError(f"booleans are not valid numeric inputs: {vals!r}")
     has_float = any(isinstance(v, float) for v in vals)
     has_exact = any(isinstance(v, (Fraction, decimal.Decimal)) for v in vals)
     if has_float and has_exact:
         raise GreeksError("cannot mix float with Fraction/Decimal; pass all floats/ints or all Fractions/ints")
     if has_float:
         f_v, k_v, s_v, t_v = float(fwd), float(strike), float(sigma), float(t)
-        if not (f_v > 0.0 and k_v > 0.0 and s_v > 0.0 and t_v > 0.0):
-            raise GreeksError(f"need F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
+        if not (
+            math.isfinite(f_v)
+            and math.isfinite(k_v)
+            and math.isfinite(s_v)
+            and math.isfinite(t_v)
+            and f_v > 0.0
+            and k_v > 0.0
+            and s_v > 0.0
+            and t_v > 0.0
+        ):
+            raise GreeksError(f"need finite F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
         return True, f_v, k_v, s_v, t_v
+    if any(isinstance(v, decimal.Decimal) and not v.is_finite() for v in vals):
+        raise GreeksError(f"need finite F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
     f_v, k_v, s_v, t_v = (Fraction(v) for v in vals)
     if not (f_v > 0 and k_v > 0 and s_v > 0 and t_v > 0):
-        raise GreeksError(f"need F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
+        raise GreeksError(f"need finite F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
     return False, f_v, k_v, s_v, t_v
 
 
@@ -110,10 +123,20 @@ def compute_greeks(
     """Evaluate all Black-76 and coin-margined Greeks from a single (d1, d2, N, phi) pass."""
     _validate_kind(kind)
     use_float, f_v, k_v, s_v, t_v = _prepare_inputs(fwd, strike, sigma, t)
-    dpy = float(days_per_year) if use_float else Fraction(days_per_year)
-    sc = float(scale) if use_float else Fraction(scale)
-    if dpy <= 0 or sc <= 0:
-        raise GreeksError(f"days_per_year and scale must be > 0, got {days_per_year}, {scale}")
+    if isinstance(days_per_year, bool) or isinstance(scale, bool):
+        raise GreeksError(f"days_per_year and scale must be numeric, not bool: {days_per_year!r}, {scale!r}")
+    if use_float:
+        dpy, sc = float(days_per_year), float(scale)
+        if not (math.isfinite(dpy) and math.isfinite(sc) and dpy > 0.0 and sc > 0.0):
+            raise GreeksError(f"days_per_year and scale must be finite and > 0, got {days_per_year}, {scale}")
+    else:
+        if any(isinstance(v, float) for v in (days_per_year, scale)):
+            raise GreeksError("cannot mix float days_per_year/scale with exact Fraction/Decimal inputs")
+        if any(isinstance(v, decimal.Decimal) and not v.is_finite() for v in (days_per_year, scale)):
+            raise GreeksError(f"days_per_year and scale must be finite and > 0, got {days_per_year}, {scale}")
+        dpy, sc = Fraction(days_per_year), Fraction(scale)
+        if dpy <= 0 or sc <= 0:
+            raise GreeksError(f"days_per_year and scale must be finite and > 0, got {days_per_year}, {scale}")
 
     d1, d2 = black.d1_d2(f_v, k_v, s_v, t_v, digits=digits)
     if use_float:
@@ -401,7 +424,12 @@ def _eval_chain_dvol_for_delta_mode(
             iv = float(o["mark_iv"]) / 100.0
             underlyings.append(up)
             bid, ask = o.get("best_bid_price"), o.get("best_ask_price")
-            if bid is not None and ask is not None and not recipe.is_wide(float(bid), float(ask), **sp):
+            if (
+                bid is not None
+                and ask is not None
+                and float(bid) <= float(ask)
+                and not recipe.is_wide(float(bid), float(ask), **sp)
+            ):
                 mid = (float(bid) + float(ask)) / 2.0
                 price = mid
             else:
@@ -572,7 +600,8 @@ def audit_live_snapshot(
                 diffs["rho_b76_365"].append(g365.rho_b76 - pr)
                 bases["rho_bs_365"].append(pr)
 
-            # Check whether residual fits within +/-0.005% mark_iv rounding + Deribit 5-decimal print rounding
+            # Check whether residual fits within +/-0.005% mark_iv rounding plus print / F-jitter tolerance
+            # (strict 5-decimal print rounding is 5e-6; vega/theta allow 5e-4 USD for $0.01 F / timestamp jitter)
             if all(pub_g.get(k) is not None for k in ("delta", "vega", "theta")) and iv > 0.001:
                 g_lo = compute_greeks(f_v, k_v, iv - 5e-5, t_365, kind)
                 g_hi = compute_greeks(f_v, k_v, iv + 5e-5, t_365, kind)

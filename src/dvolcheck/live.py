@@ -20,6 +20,7 @@ import json
 import os
 import threading
 import time
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -108,19 +109,24 @@ def iter_ndjson(
 ) -> Iterator[dict]:
     """Yield JSON object records from an NDJSON (or `.ndjson.gz`) file, tolerating torn or merged lines."""
     p = Path(path)
-    opener = gzip.open if p.suffix == ".gz" else open
-    with opener(p, "rt", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                obj = json.loads(s)
-            except json.JSONDecodeError:
-                yield from _recover_ndjson_line(s, required_keys)
-            else:
-                if _matches_keys(obj, required_keys):
-                    yield obj
+    is_gz = p.suffix == ".gz"
+    opener = gzip.open if is_gz else open
+    try:
+        with opener(p, "rt", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except json.JSONDecodeError:
+                    yield from _recover_ndjson_line(s, required_keys)
+                else:
+                    if _matches_keys(obj, required_keys):
+                        yield obj
+    except (EOFError, gzip.BadGzipFile, zlib.error):
+        if not is_gz:
+            raise
 
 
 def repair_ndjson_tail(

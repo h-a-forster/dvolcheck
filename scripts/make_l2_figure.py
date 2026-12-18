@@ -71,7 +71,7 @@ def build_figure(rep: dict) -> None:
     eth = rep["currencies"]["ETH"]
 
     # ------------------------------------------------------------------
-    # Panel (a): Live L2 - L1 Raw DVOL Basis & A2 Separation Over Time
+    # Panel (a): Live Clock-Matched L2 - WS L1 Raw DVOL Basis & A2 Separation
     # ------------------------------------------------------------------
     ax_a = axes[0, 0]
     bs = btc["series"]
@@ -79,55 +79,56 @@ def build_figure(rep: dict) -> None:
     dts_b = [dt.datetime.fromtimestamp(t, UTC) for t in bs["times"]]
     dts_e = [dt.datetime.fromtimestamp(t, UTC) for t in es["times"]]
 
-    b_stp_l1 = np.array(bs["raw_l2_steps"]) - np.array(bs["raw_l1"])
-    b_fix_l1 = np.array(bs["raw_l2_fixed"]) - np.array(bs["raw_l1"])
-    e_stp_l1 = np.array(es["raw_l2_steps"]) - np.array(es["raw_l1"])
-    e_fix_l1 = np.array(es["raw_l2_fixed"]) - np.array(es["raw_l1"])
+    b_stp_l1 = np.array(bs["raw_l2_steps"]) - np.array(bs["raw_l1_ws"])
+    b_fix_l1 = np.array(bs["raw_l2_fixed"]) - np.array(bs["raw_l1_ws"])
+    e_stp_l1 = np.array(es["raw_l2_steps"]) - np.array(es["raw_l1_ws"])
+    e_fix_l1 = np.array(es["raw_l2_fixed"]) - np.array(es["raw_l1_ws"])
 
     ax_a.axhline(0.0, color="#555555", lw=0.9, zorder=1)
-    ax_a.plot(dts_b, b_stp_l1, color=OI_BLUE, lw=1.35, label="BTC: L2(tick_steps) − L1")
-    ax_a.plot(dts_b, b_fix_l1, color=OI_SKY, lw=1.1, ls="--", label="BTC: L2(fixed 0.0005) − L1")
-    ax_a.plot(dts_e, e_stp_l1, color=OI_GREEN, lw=1.35, label="ETH: L2(tick_steps) − L1")
-    ax_a.plot(dts_e, e_fix_l1, color=OI_ORANGE, lw=1.1, ls="--", label="ETH: L2(fixed 0.0005) − L1")
+    ax_a.plot(dts_b, b_stp_l1, color=OI_BLUE, lw=1.35, label="BTC: L2(tick_steps) − WS L1")
+    ax_a.plot(dts_b, b_fix_l1, color=OI_SKY, lw=1.1, ls="--", label="BTC: L2(fixed 0.0005) − WS L1")
+    ax_a.plot(dts_e, e_stp_l1, color=OI_GREEN, lw=1.35, label="ETH: L2(tick_steps) − WS L1")
+    ax_a.plot(dts_e, e_fix_l1, color=OI_ORANGE, lw=1.1, ls="--", label="ETH: L2(fixed 0.0005) − WS L1")
 
-    bb_s = btc["basis_raw_volpt"]["l2_steps_minus_l1"]
+    bb_s = btc["basis_raw_volpt"]["l2_steps_minus_l1_ws"]
     bb_a2 = btc["basis_raw_volpt"]["l2_steps_minus_l2_fixed_A2"]
-    eb_s = eth["basis_raw_volpt"]["l2_steps_minus_l1"]
+    eb_s = eth["basis_raw_volpt"]["l2_steps_minus_l1_ws"]
     eb_a2 = eth["basis_raw_volpt"]["l2_steps_minus_l2_fixed_A2"]
     ax_a.text(
         0.02,
         0.04,
-        f"L2(steps) − L1 raw basis (vol pts):\n"
+        f"Clock-matched L2(steps) − WS L1 raw basis (vol pts):\n"
         f"  BTC: mean {bb_s['mean']:+.4f} | MAE {bb_s['mae']:.4f} | max {bb_s['max_abs']:.4f}\n"
         f"  ETH: mean {eb_s['mean']:+.4f} | MAE {eb_s['mae']:.4f} | max {eb_s['max_abs']:.4f}\n"
         f"A2 (steps − fixed) MAE: BTC {bb_a2['mae']:.4f} | ETH {eb_a2['mae']:.4f}",
         transform=ax_a.transAxes,
         ha="left",
         va="bottom",
-        fontsize=7.3,
+        fontsize=7.2,
         family="monospace",
         bbox={"boxstyle": "round,pad=0.28", "facecolor": "white", "edgecolor": OI_BLUE, "alpha": 0.95},
     )
 
     all_y = np.concatenate([b_stp_l1, b_fix_l1, e_stp_l1, e_fix_l1])
-    ypad = max(0.015, 0.35 * float(np.ptp(all_y)))
-    ax_a.set_ylim(float(np.min(all_y)) - ypad * 1.4, float(np.max(all_y)) + ypad)
-    ax_a.set_ylabel("L2 − L1 DVOL.Raw Basis (vol pts)")
+    ypad = max(0.008, 0.35 * float(np.ptp(all_y)))
+    ax_a.set_ylim(float(np.min(all_y)) - ypad * 1.65, float(np.max(all_y)) + ypad * 1.1)
+    ax_a.set_ylabel("L2 − WS L1 DVOL.Raw Basis (vol pts)")
     ax_a.set_xlabel("2026-12-18 UTC (Live WebSocket Capture)")
-    ax_a.set_title("(a) Live L2 Depth vs. L1 Top-of-Book DVOL.Raw Basis (A2 Fixed vs. Steps)", pad=8)
+    ax_a.set_title("(a) Clock-Matched L2 Depth vs. WS L1 DVOL.Raw Basis (A2 Fixed vs. Steps)", pad=8)
     ax_a.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=UTC))
     ax_a.xaxis.set_major_locator(mdates.MinuteLocator(interval=1))
-    ax_a.legend(loc="upper left", fontsize=7.5, ncol=2)
+    ax_a.legend(loc="upper left", fontsize=7.3, ncol=2)
 
     # ------------------------------------------------------------------
-    # Panel (b): Published DVOL Tracking RMSE (L1 vs L2 Fixed vs L2 Steps vs Mark)
+    # Panel (b): Published DVOL Tracking RMSE (REST L1 vs WS L1 vs L2 vs Mark)
     # ------------------------------------------------------------------
     ax_b = axes[0, 1]
     modes_b = [
-        ("L1\nTop-of-Book", "l1_tob"),
-        ("L2 Fixed\n(A2a: 0.0005)", "l2_fixed"),
-        ("L2 Steps\n(A2b: stepped)", "l2_steps"),
-        ("Mark Price\nOnly", "mark_only"),
+        ("L1\n(REST)", "l1_tob"),
+        ("L1\n(WS)", "l1_ws"),
+        ("L2 Fixed\n(A2a)", "l2_fixed"),
+        ("L2 Steps\n(A2b)", "l2_steps"),
+        ("Mark\nOnly", "mark_only"),
     ]
     metric_key = "ema_vs_pub" if "ema_vs_pub" in btc["variants"]["l1_tob"] else "raw_vs_pub"
     btc_rmse = [btc["variants"][k][metric_key]["rmse"] for _, k in modes_b]
@@ -136,28 +137,28 @@ def build_figure(rep: dict) -> None:
     eth_bias = [eth["variants"][k][metric_key]["bias"] for _, k in modes_b]
 
     x = np.arange(len(modes_b))
-    w = 0.35
-    ax_b.bar(x - w / 2, btc_rmse, width=w, color=OI_BLUE, label=f"BTC (DepthVol={btc['depth_volume']} BTC)")
-    ax_b.bar(x + w / 2, eth_rmse, width=w, color=OI_GREEN, label=f"ETH (DepthVol={eth['depth_volume']} ETH)")
+    w = 0.40
+    ax_b.bar(x - w / 2, btc_rmse, width=w * 0.92, color=OI_BLUE, label=f"BTC (DepthVol={btc['depth_volume']} BTC)")
+    ax_b.bar(x + w / 2, eth_rmse, width=w * 0.92, color=OI_GREEN, label=f"ETH (DepthVol={eth['depth_volume']} ETH)")
     ymax_b = max(max(btc_rmse), max(eth_rmse))
     for i, (br, er, bb, eb) in enumerate(zip(btc_rmse, eth_rmse, btc_bias, eth_bias, strict=True)):
         ax_b.text(
-            i - w / 2,
-            br + ymax_b * 0.02,
+            i - w * 0.56,
+            br + ymax_b * 0.018,
             f"{br:.4f}\n({bb:+.4f})",
             ha="center",
             va="bottom",
-            fontsize=7.1,
+            fontsize=5.8,
             color=OI_BLUE,
             fontweight="bold",
         )
         ax_b.text(
-            i + w / 2,
-            er + ymax_b * 0.02,
+            i + w * 0.56,
+            er + ymax_b * 0.018,
             f"{er:.4f}\n({eb:+.4f})",
             ha="center",
             va="bottom",
-            fontsize=7.1,
+            fontsize=5.8,
             color=OI_GREEN,
             fontweight="bold",
         )
@@ -189,8 +190,8 @@ def build_figure(rep: dict) -> None:
     ax_b.axhline(floor_y, color="#666666", ls=":", lw=1.0, zorder=1)
     ax_b.annotate(
         "0.01 rounding floor (RMSE = 0.00289)",
-        xy=(1.50, floor_y),
-        xytext=(1.50, 0.020),
+        xy=(2.50, floor_y),
+        xytext=(2.35, 0.022),
         ha="center",
         va="bottom",
         fontsize=7.2,

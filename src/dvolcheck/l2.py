@@ -50,16 +50,34 @@ class WebSocketError(RuntimeError):
 class WebSocketClosed(WebSocketError):
     """Remote peer closed the WebSocket connection."""
 
+    def __init__(self, message: str, *, code: int | None = None):
+        super().__init__(message)
+        self.code = code
+
+
+class SequenceGapError(WebSocketError):
+    """Incremental L2 orderbook message arrived before snapshot or skipped a change_id."""
+
 
 class WebSocketClient:
     """Minimal RFC 6455 WebSocket client (stdlib only, supports wss:// and ws://)."""
 
-    def __init__(self, url: str, *, timeout: float = 15.0, user_agent: str = USER_AGENT):
+    def __init__(
+        self,
+        url: str,
+        *,
+        timeout: float = 15.0,
+        user_agent: str = USER_AGENT,
+        max_frame_bytes: int = 16 * 1024 * 1024,
+    ):
         self.url = url
         self.timeout = timeout
         self.user_agent = user_agent
+        self.max_frame_bytes = max_frame_bytes
         self._sock: socket.socket | None = None
         self._buf = bytearray()
+        self._fragments: list[bytes] = []
+        self._msg_opcode: int | None = None
         self._closed = False
         self._send_lock = threading.Lock()
 
@@ -76,12 +94,11 @@ class WebSocketClient:
             path = f"{path}?{u.query}"
 
         raw = socket.create_connection((host, port), timeout=self.timeout)
+        sock: socket.socket = raw
         try:
             if u.scheme == "wss":
                 ctx = ssl.create_default_context()
-                sock: socket.socket = ctx.wrap_socket(raw, server_hostname=host)
-            else:
-                sock = raw
+                sock = ctx.wrap_socket(raw, server_hostname=host)
             sock.settimeout(self.timeout)
             key = base64.b64encode(os.urandom(16)).decode("ascii")
             host_hdr = host if (u.port is None) else f"{host}:{port}"
@@ -110,38 +127,99 @@ class WebSocketClient:
             header_text = bytes(buf[:hdr_end]).decode("iso-8859-1")
             leftover = buf[hdr_end + 4 :]
             lines = header_text.split("\r\n")
-            if not lines or " 101 " not in lines[0]:
+            status_parts = lines[0].split(" ", 2) if lines else []
+            if len(status_parts) < 2 or not status_parts[0].startswith("HTTP/") or status_parts[1] != "101":
                 raise WebSocketError(f"WebSocket handshake failed: {lines[0] if lines else 'empty'}")
             headers: dict[str, str] = {}
             for line in lines[1:]:
                 if ":" in line:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
+            if headers.get("upgrade", "").lower() != "websocket":
+                raise WebSocketError(f"invalid Upgrade header: {headers.get('upgrade')!r}")
+            conn_tokens = {tok.strip().lower() for tok in headers.get("connection", "").split(",")}
+            if "upgrade" not in conn_tokens:
+                raise WebSocketError(f"invalid Connection header: {headers.get('connection')!r}")
             expected_accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode("ascii")).digest()).decode("ascii")
             if headers.get("sec-websocket-accept") != expected_accept:
                 raise WebSocketError("invalid Sec-WebSocket-Accept header")
 
             self._sock = sock
             self._buf = bytearray(leftover)
+            self._fragments = []
+            self._msg_opcode = None
             self._closed = False
         except Exception:
-            raw.close()
+            with contextlib.suppress(OSError):
+                sock.close()
+            if sock is not raw:
+                with contextlib.suppress(OSError):
+                    raw.close()
             raise
 
-    def _read_exact(self, n: int) -> bytes:
+    def _ensure_buffered(self, n: int) -> None:
+        """Read into `self._buf` until at least `n` bytes are buffered without consuming on TimeoutError."""
         assert self._sock is not None
         while len(self._buf) < n:
             chunk = self._sock.recv(max(4096, n - len(self._buf)))
             if not chunk:
                 raise WebSocketClosed("EOF while reading WebSocket frame")
             self._buf.extend(chunk)
-        out = bytes(self._buf[:n])
-        del self._buf[:n]
-        return out
+
+    def _read_frame(self) -> tuple[bool, int, bytes]:
+        """Read one RFC 6455 frame atomically from `self._buf` (non-destructive on TimeoutError)."""
+        self._ensure_buffered(2)
+        b0, b1 = self._buf[0], self._buf[1]
+        if b0 & 0x70:
+            raise WebSocketError(f"non-zero RSV bits ({b0 & 0x70:#x}) without negotiated extensions")
+        fin = bool(b0 & 0x80)
+        opcode = b0 & 0x0F
+        masked = bool(b1 & 0x80)
+        len7 = b1 & 0x7F
+
+        hdr_len = 2
+        if len7 == 126:
+            hdr_len += 2
+        elif len7 == 127:
+            hdr_len += 8
+        if masked:
+            hdr_len += 4
+        self._ensure_buffered(hdr_len)
+
+        pos = 2
+        if len7 == 126:
+            length = struct.unpack("!H", self._buf[pos : pos + 2])[0]
+            pos += 2
+        elif len7 == 127:
+            length = struct.unpack("!Q", self._buf[pos : pos + 8])[0]
+            if length >= (1 << 63):
+                raise WebSocketError("invalid 64-bit WebSocket payload length with MSB set")
+            pos += 8
+        else:
+            length = len7
+
+        if opcode >= 0x8:
+            if not fin:
+                raise WebSocketError(f"fragmented control frame (opcode {opcode:#x}) violates RFC 6455")
+            if length > 125:
+                raise WebSocketError(f"control frame payload length {length} exceeds 125 bytes")
+        if length > self.max_frame_bytes:
+            raise WebSocketError(f"frame length {length} exceeds max_frame_bytes {self.max_frame_bytes}")
+
+        frame_end = hdr_len + length
+        self._ensure_buffered(frame_end)
+        mask_key = bytes(self._buf[pos : pos + 4]) if masked else b""
+        payload = bytes(self._buf[hdr_len:frame_end])
+        del self._buf[:frame_end]
+        if masked:
+            payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        return fin, opcode, payload
 
     def _send_frame(self, opcode: int, payload: bytes) -> None:
         if self._sock is None or self._closed:
             raise WebSocketClosed("WebSocket is closed")
+        if opcode >= 0x8 and len(payload) > 125:
+            raise WebSocketError(f"control frame payload length {len(payload)} exceeds 125 bytes")
         mask_key = os.urandom(4)
         length = len(payload)
         head = bytearray([0x80 | (opcode & 0x0F)])
@@ -169,8 +247,9 @@ class WebSocketClient:
 
     def send_close(self, code: int = 1000) -> None:
         if self._sock is not None and not self._closed:
+            reply_code = code if (1000 <= code <= 4999 and code not in (1005, 1006, 1015)) else 1000
             with contextlib.suppress(OSError):
-                self._send_frame(0x8, struct.pack("!H", code))
+                self._send_frame(0x8, struct.pack("!H", reply_code))
             self._closed = True
 
     def recv_text(self, *, timeout: float | None = None) -> str | None:
@@ -180,55 +259,56 @@ class WebSocketClient:
         if timeout is not None:
             self._sock.settimeout(timeout)
 
-        fragments: list[bytes] = []
-        msg_opcode: int | None = None
         while True:
             try:
-                b0, b1 = self._read_exact(2)
+                fin, opcode, payload = self._read_frame()
             except TimeoutError:
-                if fragments:
-                    # Mid-message timeout: keep waiting briefly or fail cleanly
-                    raise WebSocketError("timed out mid-fragmented WebSocket frame") from None
                 return None
 
-            fin = bool(b0 & 0x80)
-            opcode = b0 & 0x0F
-            masked = bool(b1 & 0x80)
-            length = b1 & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._read_exact(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._read_exact(8))[0]
-            mask_key = self._read_exact(4) if masked else b""
-            payload = self._read_exact(length) if length else b""
-            if masked:
-                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-
-            if opcode == 0x9:  # Ping
+            if opcode == 0x9:  # Ping (may be interleaved mid-fragment)
                 self.send_pong(payload)
                 continue
-            if opcode == 0xA:  # Pong
+            if opcode == 0xA:  # Pong (may be interleaved mid-fragment)
                 continue
             if opcode == 0x8:  # Close
-                self.send_close()
-                raise WebSocketClosed("remote sent Close frame")
+                if len(payload) == 1:
+                    self.send_close(1002)
+                    raise WebSocketError("invalid 1-byte Close frame payload")
+                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1000
+                self.send_close(code)
+                raise WebSocketClosed(f"remote sent Close frame (code={code})", code=code)
 
-            if opcode in (0x1, 0x2):
-                msg_opcode = opcode
-                fragments = [payload]
+            if opcode == 0x1:
+                if self._msg_opcode is not None:
+                    raise WebSocketError("unexpected new data frame while fragmented message is in progress")
+                self._msg_opcode = opcode
+                self._fragments = [payload]
+            elif opcode == 0x2:
+                raise WebSocketError("unexpected binary frame (0x2) on text WebSocket stream")
             elif opcode == 0x0:
-                if msg_opcode is None:
+                if self._msg_opcode is None:
                     raise WebSocketError("unexpected continuation frame")
-                fragments.append(payload)
+                if sum(len(f) for f in self._fragments) + len(payload) > self.max_frame_bytes:
+                    self._fragments = []
+                    self._msg_opcode = None
+                    raise WebSocketError(f"reassembled message exceeds max_frame_bytes {self.max_frame_bytes}")
+                self._fragments.append(payload)
             else:
                 raise WebSocketError(f"unsupported opcode {opcode:#x}")
 
             if fin:
-                data = b"".join(fragments)
-                return data.decode("utf-8")
+                data = b"".join(self._fragments)
+                self._fragments = []
+                self._msg_opcode = None
+                try:
+                    return data.decode("utf-8")
+                except UnicodeDecodeError as e:
+                    raise WebSocketError(f"invalid UTF-8 in WebSocket text frame: {e}") from None
 
     def close(self) -> None:
         self._closed = True
+        self._fragments = []
+        self._msg_opcode = None
         if self._sock is not None:
             with contextlib.suppress(OSError):
                 self._sock.close()
@@ -309,12 +389,39 @@ class OrderBookState:
         self.bids: dict[float, float] = {}
         self.asks: dict[float, float] = {}
         self.last_change_id: int | None = None
+        self._initialized = False
+        self.stale_count = 0
+        self.crossed_count = 0
         self._last_top: tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]] | None = None
 
+    def _current_top(self) -> tuple[list[list[float]], list[list[float]]]:
+        top_b = sorted(self.bids.items(), key=lambda kv: kv[0], reverse=True)[: self.max_levels]
+        top_a = sorted(self.asks.items(), key=lambda kv: kv[0])[: self.max_levels]
+        return [[p, s] for p, s in top_b], [[p, s] for p, s in top_a]
+
     def apply(self, data: Mapping[str, Any]) -> tuple[list[list[float]], list[list[float]], bool]:
-        """Apply a Deribit `book.*` notification; returns `(top_bids, top_asks, changed)`."""
+        """Apply a Deribit `book.*` notification; returns `(top_bids, top_asks, changed)`.
+
+        Raises `SequenceGapError` if an incremental `change` arrives before an initial snapshot
+        or if `prev_change_id` does not match `last_change_id`.
+        """
         msg_type = data.get("type")
+        cid_raw = data.get("change_id")
+        cid = int(cid_raw) if cid_raw is not None else None
+        prev_raw = data.get("prev_change_id")
+        prev_cid = int(prev_raw) if prev_raw is not None else None
+
         if msg_type == "change":
+            if not self._initialized:
+                raise SequenceGapError("incremental book change received before initial snapshot")
+            if cid is not None and self.last_change_id is not None and cid <= self.last_change_id:
+                self.stale_count += 1
+                top_b, top_a = self._current_top()
+                return top_b, top_a, False
+            if prev_cid is not None and self.last_change_id is not None and prev_cid != self.last_change_id:
+                raise SequenceGapError(
+                    f"book change_id gap: prev_change_id={prev_cid} != last_change_id={self.last_change_id}"
+                )
             for side_map, updates in ((self.bids, data.get("bids", ())), (self.asks, data.get("asks", ()))):
                 for action, price, amount in updates:
                     p = float(price)
@@ -324,6 +431,10 @@ class OrderBookState:
                         side_map[p] = float(amount)
         else:
             # Snapshot format: either [[p, s], ...] (book.*.none.N.100ms) or [["new", p, s], ...] (book.*.100ms)
+            if cid is not None and self.last_change_id is not None and cid < self.last_change_id:
+                self.stale_count += 1
+                top_b, top_a = self._current_top()
+                return top_b, top_a, False
             self.bids.clear()
             self.asks.clear()
             for side_map, levels in ((self.bids, data.get("bids", ())), (self.asks, data.get("asks", ()))):
@@ -336,17 +447,19 @@ class OrderBookState:
                         price, amount = item
                         if float(amount) > 0:
                             side_map[float(price)] = float(amount)
+            self._initialized = True
 
-        cid = data.get("change_id")
         if cid is not None:
-            self.last_change_id = int(cid)
+            self.last_change_id = cid
 
-        top_b = sorted(self.bids.items(), key=lambda kv: kv[0], reverse=True)[: self.max_levels]
-        top_a = sorted(self.asks.items(), key=lambda kv: kv[0])[: self.max_levels]
-        sig = (tuple(top_b), tuple(top_a))
+        top_b_t = tuple(sorted(self.bids.items(), key=lambda kv: kv[0], reverse=True)[: self.max_levels])
+        top_a_t = tuple(sorted(self.asks.items(), key=lambda kv: kv[0])[: self.max_levels])
+        if top_b_t and top_a_t and top_b_t[0][0] > top_a_t[0][0]:
+            self.crossed_count += 1
+        sig = (top_b_t, top_a_t)
         changed = sig != self._last_top
         self._last_top = sig
-        return [[p, s] for p, s in top_b], [[p, s] for p, s in top_a], changed
+        return [[p, s] for p, s in top_b_t], [[p, s] for p, s in top_a_t], changed
 
 
 # --- instrument selection & live L2 recorder -------------------------------------------------------
@@ -538,6 +651,9 @@ class L2Recorder:
                 ws = WebSocketClient(self.ws_url, timeout=15.0)
                 try:
                     ws.connect()
+                    books.clear()  # fresh session: drop stale book levels & last_change_id
+                    last_ws_msg_s = self.clock()
+                    stale_timeout = max(30.0, 3.0 * self.heartbeat_s)
                     req_id = 1
                     ws.send_json(
                         {
@@ -575,7 +691,10 @@ class L2Recorder:
                             )
                             next_log = now_s + 60.0
                         if raw is None:
+                            if now_s - last_ws_msg_s > stale_timeout:
+                                raise WebSocketError(f"no WebSocket frame for {stale_timeout:.0f}s")
                             continue
+                        last_ws_msg_s = now_s
                         msg = json.loads(raw)
                         method = msg.get("method")
                         if method == "heartbeat":
@@ -597,7 +716,36 @@ class L2Recorder:
                             if cur not in book_writers:
                                 continue
                             state = books.setdefault(inst, OrderBookState(max_levels=self.depth_levels))
-                            top_b, top_a, changed = state.apply(data)
+                            try:
+                                top_b, top_a, changed = state.apply(data)
+                            except SequenceGapError as gap_err:
+                                self.counts["seq-gaps"] += 1
+                                self.log(f"book resync {inst}: {gap_err}")
+                                books.pop(inst, None)
+                                ws.send_json(
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "method": "public/unsubscribe",
+                                        "params": {"channels": [channel]},
+                                    }
+                                )
+                                req_id += 1
+                                ws.send_json(
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "method": "public/subscribe",
+                                        "params": {"channels": [channel]},
+                                    }
+                                )
+                                req_id += 1
+                                continue
+                            if top_b and top_a and top_b[0][0] > top_a[0][0]:
+                                self.counts["crossed-books"] += 1
+                                if self.counts["crossed-books"] <= 5:
+                                    self.log(f"skipping crossed book {inst}: bid={top_b[0][0]} > ask={top_a[0][0]}")
+                                continue
                             if changed:
                                 rec = {
                                     "t_recv_ms": t_recv_ms,
@@ -827,10 +975,10 @@ def audit_l2_capture(
         if not snaps:
             raise ValueError(f"no option snapshots in {opt_path}")
 
-        # Load L2 book events and trades sorted by timestamp
+        # Load L2 book events and trades sorted by timestamp (tie-broken by change_id)
         book_events = sorted(
             live.iter_ndjson(book_path, required_keys=("ts", "i", "b", "a")),
-            key=lambda x: int(x["ts"]),
+            key=lambda x: (int(x["ts"]), int(x["cid"]) if x.get("cid") is not None else -1),
         )
         trade_events = (
             sorted(live.iter_ndjson(trade_path, required_keys=("ts", "i", "p", "a")), key=lambda x: int(x["ts"]))
@@ -839,9 +987,10 @@ def audit_l2_capture(
         )
 
         dv_frac = dvols.get(cur, Fraction(2))
-        cfg_l1 = _cfg_with(base_f, {("depth", "volume"): float(dv_frac), ("depth", "tick_mode"): "fixed"})
-        cfg_l2_fixed = _cfg_with(base_f, {("depth", "volume"): float(dv_frac), ("depth", "tick_mode"): "fixed"})
-        cfg_l2_steps = _cfg_with(base_f, {("depth", "volume"): float(dv_frac), ("depth", "tick_mode"): "steps"})
+        dv_float = float(dv_frac)
+        cfg_l1 = _cfg_with(base_f, {("depth", "volume"): dv_float, ("depth", "tick_mode"): "fixed"})
+        cfg_l2_fixed = _cfg_with(base_f, {("depth", "volume"): dv_float, ("depth", "tick_mode"): "fixed"})
+        cfg_l2_steps = _cfg_with(base_f, {("depth", "volume"): dv_float, ("depth", "tick_mode"): "steps"})
         cfg_l2_fixed_ex = _cfg_with(base_e, {("depth", "volume"): dv_frac, ("depth", "tick_mode"): "fixed"})
         cfg_l2_steps_ex = _cfg_with(base_e, {("depth", "volume"): dv_frac, ("depth", "tick_mode"): "steps"})
 
@@ -857,6 +1006,9 @@ def audit_l2_capture(
         }
 
         cur_books: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
+        cur_ws_l1: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}
+        cur_cids: dict[str, int] = {}
+        out_of_order_skipped = 0
         active_trades: dict[str, deque[tuple[int, float, float]]] = {}
         bi = 0
         ti = 0
@@ -865,11 +1017,13 @@ def audit_l2_capture(
 
         times_s: list[int] = []
         raw_l1: list[float] = []
+        raw_l1_ws: list[float] = []
         raw_l2_fixed: list[float] = []
         raw_l2_steps: list[float] = []
         raw_mark: list[float] = []
         raw_sweep: dict[str, list[float]] = {k: [] for k in sweep_cfgs}
         src_l1: Counter[str] = Counter()
+        src_l1_ws: Counter[str] = Counter()
         src_l2_fixed: Counter[str] = Counter()
         src_l2_steps: Counter[str] = Counter()
         l2_coverage_ratios: list[float] = []
@@ -879,28 +1033,44 @@ def audit_l2_capture(
         strike_impacts: dict[str, list[float]] = {}
         strike_meta: dict[str, dict[str, Any]] = {}
         exact_checks: list[dict[str, Any]] = []
-        sample_indices = set()
-        if exact_sample > 0 and len(snaps) > warmup_s:
-            avail = list(range(warmup_s, len(snaps)))
-            step = max(1, len(avail) // exact_sample)
-            sample_indices = set(avail[::step][:exact_sample])
 
         dk_fixed = cfg_l2_fixed.depth_kwargs()
         dk_steps = cfg_l2_steps.depth_kwargs()
         sp_cfg = cfg_l2_fixed.s["spread"]
+        st_cfg = cfg_l2_fixed.s["strikes"]
+        t_target = float(cfg_l2_steps.s["expiries"]["target_days"]) / 365.0
         trade_win = cfg_l2_fixed.s["instrument_price"]["trade_window_seconds"]
         t_start_s = snaps[0].t_server_s
 
-        for idx_s, snap in enumerate(snaps):
+        # Precompute evenly spaced exact-check positions over post-warmup snapshots
+        n_post = sum(1 for s in snaps if s.t_server_s - t_start_s >= warmup_s)
+        sample_eval_indices: set[int] = set()
+        if exact_sample > 0 and n_post > 0:
+            step = max(1, n_post // exact_sample)
+            sample_eval_indices = set(range(0, n_post, step)[:exact_sample])
+        eval_idx = 0
+
+        for snap in snaps:
             now_s = snap.t_server_s
             cutoff_ms = now_s * 1000 + 500  # align within current second
             while bi < n_be and int(book_events[bi]["ts"]) <= cutoff_ms:
                 ev = book_events[bi]
-                cur_books[ev["i"]] = (
-                    [(float(p), float(s)) for p, s in ev["b"]],
-                    [(float(p), float(s)) for p, s in ev["a"]],
-                )
                 bi += 1
+                inst = ev["i"]
+                cid_raw = ev.get("cid")
+                if cid_raw is not None:
+                    cid = int(cid_raw)
+                    if inst in cur_cids and cid < cur_cids[inst]:
+                        out_of_order_skipped += 1
+                        continue
+                    cur_cids[inst] = cid
+                b_lvls = [(float(p), float(s)) for p, s in ev["b"]]
+                a_lvls = [(float(p), float(s)) for p, s in ev["a"]]
+                cur_books[inst] = (b_lvls, a_lvls)
+                cur_ws_l1[inst] = (
+                    [(b_lvls[0][0], dv_float)] if b_lvls else [],
+                    [(a_lvls[0][0], dv_float)] if a_lvls else [],
+                )
             while ti < n_te and int(trade_events[ti]["ts"]) <= cutoff_ms:
                 tr = trade_events[ti]
                 dq = active_trades.setdefault(tr["i"], deque())
@@ -914,12 +1084,14 @@ def audit_l2_capture(
                 continue
 
             v_l1, r1_l1, r2_l1 = _eval_l2_snapshot(snap, cur_books, active_trades, cfg_l1, mode="l1")
+            v_l1_ws, r1_l1_ws, r2_l1_ws = _eval_l2_snapshot(snap, cur_ws_l1, active_trades, cfg_l1, mode="l2")
             v_f, r1_f, r2_f = _eval_l2_snapshot(snap, cur_books, active_trades, cfg_l2_fixed, mode="l2")
             v_st, r1_st, r2_st = _eval_l2_snapshot(snap, cur_books, active_trades, cfg_l2_steps, mode="l2")
             v_mk, _, _ = _eval_l2_snapshot(snap, cur_books, active_trades, cfg_l1, mode="mark_only")
 
             times_s.append(now_s)
             raw_l1.append(float(v_l1))
+            raw_l1_ws.append(float(v_l1_ws))
             raw_l2_fixed.append(float(v_f))
             raw_l2_steps.append(float(v_st))
             raw_mark.append(float(v_mk))
@@ -929,13 +1101,15 @@ def audit_l2_capture(
 
             for r in (r1_l1, r2_l1):
                 src_l1.update(r.sources)
+            for r in (r1_l1_ws, r2_l1_ws):
+                src_l1_ws.update(r.sources)
             for r in (r1_f, r2_f):
                 src_l2_fixed.update(r.sources)
             for r in (r1_st, r2_st):
                 src_l2_steps.update(r.sources)
 
             # Exact Fraction vs float parity check on sampled live L2 snapshots
-            if idx_s in sample_indices:
+            if eval_idx in sample_eval_indices:
                 ve_f, _, _ = _eval_l2_snapshot(snap, cur_books, active_trades, cfg_l2_fixed_ex, mode="l2")
                 ve_st, _, _ = _eval_l2_snapshot(snap, cur_books, active_trades, cfg_l2_steps_ex, mode="l2")
                 exact_checks.append(
@@ -945,11 +1119,11 @@ def audit_l2_capture(
                         "l2_steps_abs_diff": abs(float(ve_st) - float(v_st)),
                     }
                 )
+            eval_idx += 1
 
             # Per-strike microstructure & L1-vs-L2 wing basis on kept DVOL strikes
             total_kept = 0
             covered_kept = 0
-            t_target = 30.0 / 365.0
             t1, t2 = float(r1_st.t), float(r2_st.t)
             w_exp = {
                 r1_st.expiry: (t1 * (t2 - t_target)) / ((t2 - t1) * t_target) / t1,
@@ -973,7 +1147,12 @@ def audit_l2_capture(
                     if (r.kind == "P" and kf > cutoff_v) or (r.kind == "C" and kf < cutoff_v):
                         continue
                     d_val = black.delta(r.underlying_price, kf, r.mark_iv, t_yr, r.kind)
-                    if abs(d_val) < 0.05:
+                    if recipe.delta_discarded(
+                        d_val,
+                        cutoff=st_cfg["delta_cutoff"],
+                        inclusive=st_cfg["delta_inclusive"],
+                        absolute=st_cfg["abs_put_delta"] or r.kind == "C",
+                    ):
                         continue
                     total_kept += 1
                     l2 = cur_books.get(r.name)
@@ -983,14 +1162,14 @@ def audit_l2_capture(
                     bids_l2, asks_l2 = l2
                     b1_sz = bids_l2[0][1] if bids_l2 else 0.0
                     a1_sz = asks_l2[0][1] if asks_l2 else 0.0
-                    thin_b = b1_sz < float(dv_frac)
-                    thin_a = a1_sz < float(dv_frac)
+                    thin_b = b1_sz < dv_float
+                    thin_a = a1_sz < dv_float
 
                     l1_b = bids_l2[0][0] if bids_l2 else None
                     l1_a = asks_l2[0][0] if asks_l2 else None
                     l1_mid = (
                         None
-                        if (l1_b is None or l1_a is None or recipe.is_wide(l1_b, l1_a, **sp_cfg))
+                        if (l1_b is None or l1_a is None or l1_b > l1_a or recipe.is_wide(l1_b, l1_a, **sp_cfg))
                         else (l1_b + l1_a) / 2.0
                     )
                     l2_mid_f = recipe.mid_depth_price(bids_l2, asks_l2, **dk_fixed)
@@ -1130,7 +1309,7 @@ def audit_l2_capture(
                 "dvol_shift_max_volpt": round(abs_vp[-1], 6),
             }
 
-        # Top 8 individual strikes by mean absolute L1-vs-L2 vol-point shift
+        # Top 10 individual strikes by mean absolute L1-vs-L2 vol-point shift
         top_strikes = []
         for inst, vals in strike_impacts.items():
             abs_v = sorted(abs(x) for x in vals)
@@ -1152,12 +1331,14 @@ def audit_l2_capture(
             "start_utc": dt.datetime.fromtimestamp(times_s[0], UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end_utc": dt.datetime.fromtimestamp(times_s[-1], UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "book_events": n_be,
+            "out_of_order_book_events_skipped": out_of_order_skipped,
             "trade_events": n_te,
             "l2_kept_strike_coverage_pct": round(100.0 * st.fmean(l2_coverage_ratios), 2)
             if l2_coverage_ratios
             else 0.0,
             "variants": {
                 "l1_tob": _series_metrics(raw_l1),
+                "l1_ws": _series_metrics(raw_l1_ws),
                 "l2_fixed": _series_metrics(raw_l2_fixed),
                 "l2_steps": _series_metrics(raw_l2_steps),
                 "mark_only": _series_metrics(raw_mark),
@@ -1166,10 +1347,13 @@ def audit_l2_capture(
             "basis_raw_volpt": {
                 "l2_fixed_minus_l1": _pair_diff(raw_l2_fixed, raw_l1),
                 "l2_steps_minus_l1": _pair_diff(raw_l2_steps, raw_l1),
+                "l2_fixed_minus_l1_ws": _pair_diff(raw_l2_fixed, raw_l1_ws),
+                "l2_steps_minus_l1_ws": _pair_diff(raw_l2_steps, raw_l1_ws),
                 "l2_steps_minus_l2_fixed_A2": _pair_diff(raw_l2_steps, raw_l2_fixed),
             },
             "sources": {
                 "l1_tob": dict(src_l1),
+                "l1_ws": dict(src_l1_ws),
                 "l2_fixed": dict(src_l2_fixed),
                 "l2_steps": dict(src_l2_steps),
             },
@@ -1182,9 +1366,11 @@ def audit_l2_capture(
                 "times": times_s,
                 "pub": [pub.get(t) for t in times_s],
                 "raw_l1": [round(x, 6) for x in raw_l1],
+                "raw_l1_ws": [round(x, 6) for x in raw_l1_ws],
                 "raw_l2_fixed": [round(x, 6) for x in raw_l2_fixed],
                 "raw_l2_steps": [round(x, 6) for x in raw_l2_steps],
                 "ema_l1": [round(x, 6) for x in recipe.ema(raw_l1, period=240, form="a", seed=seed0)],
+                "ema_l1_ws": [round(x, 6) for x in recipe.ema(raw_l1_ws, period=240, form="a", seed=seed0)],
                 "ema_l2_fixed": [round(x, 6) for x in recipe.ema(raw_l2_fixed, period=240, form="a", seed=seed0)],
                 "ema_l2_steps": [round(x, 6) for x in recipe.ema(raw_l2_steps, period=240, form="a", seed=seed0)],
             }

@@ -156,12 +156,12 @@ def is_wide(
 
 
 def mid_depth_price(bids, asks, **depth_kwargs):
-    """Mid of depth bid and ask, or None if a side is empty or the spread is wide."""
+    """Mid of depth bid and ask, or None if a side is empty, crossed (bid > ask), or the spread is wide."""
     wide_keys = ("bid_ratio", "max_width", "min_width")
     wide_kwargs = {k: depth_kwargs.pop(k) for k in wide_keys if k in depth_kwargs}
     bid = depth_price(bids, "bid", **depth_kwargs)
     ask = depth_price(asks, "ask", **depth_kwargs)
-    if bid is None or ask is None or is_wide(bid, ask, **wide_kwargs):
+    if bid is None or ask is None or bid > ask or is_wide(bid, ask, **wide_kwargs):
         return None
     return (bid + ask) / 2
 

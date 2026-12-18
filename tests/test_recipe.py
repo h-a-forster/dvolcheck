@@ -28,6 +28,9 @@ def test_depth_variants():
     assert r.depth_price({F("0.15"): F(2), F("0.149"): F(5)}, "bid") == F("0.15")
     assert r.depth_price({}, "ask") is None
     assert r.mid_depth_price(BIDS, {}) is None
+    # Crossed depth books (depth_bid > depth_ask) must be rejected as None rather than treated as narrow.
+    assert r.mid_depth_price({F("0.0200"): F(5)}, {F("0.0150"): F(5)}) is None
+    assert r.mid_depth_price({0.0200: 5.0}, {0.0150: 5.0}, depth_volume=2.0) is None
     # A2: fixed 0.0005 tick skips the 0.0001-tick levels below 0.005; tick_size_steps uses them.
     book = {F("0.0055"): F("0.5"), F("0.0050"): F("0.5"), F("0.0049"): F("0.5"), F("0.0048"): F("0.5")}
     assert r.depth_price(book, "bid") == F("0.004125")
