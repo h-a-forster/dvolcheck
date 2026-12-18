@@ -61,6 +61,17 @@ def _ncdf_decimal(x: D, digits: int) -> Fraction:
 
 _FLOAT_INT = (int, float)
 _INV_SQRT2 = 1.0 / math.sqrt(2.0)
+_INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
+
+
+def _npdf_decimal(x: D, digits: int) -> Fraction:
+    """phi(x) = exp(-x^2 / 2) / sqrt(2 pi) to within 10**-digits (absolute)."""
+    if x * x / 2 > (digits + 2) * math.log(10):
+        return Fraction(0)
+    with decimal.localcontext() as c:
+        c.prec = digits + 10
+        x2 = x * x
+        return Fraction((-x2 / 2).exp() / (2 * _pi(c)).sqrt())
 
 
 def ncdf(x, *, digits: int = 50):
@@ -68,6 +79,13 @@ def ncdf(x, *, digits: int = 50):
     if isinstance(x, float):
         return 0.5 * math.erfc(-x * _INV_SQRT2)
     return _ncdf_decimal(_dec(x), digits)
+
+
+def npdf(x, *, digits: int = 50):
+    """Standard normal PDF: float in, float out; Fraction or Decimal in, Fraction out."""
+    if isinstance(x, float):
+        return _INV_SQRT_2PI * math.exp(-0.5 * x * x)
+    return _npdf_decimal(_dec(x), digits)
 
 
 def d1_d2(fwd, strike, sigma, t, *, digits: int = 50):

@@ -1,10 +1,11 @@
 # Empirical Audit & Settlement-Window Rebuild of Deribit DVOL
 
-**Date of live capture:** 2026-11-25, 06:55:00–08:05:00 UTC (BTC DVOL futures settlement window: 07:00:00–08:00:00 UTC; official BTC delivery price: **53.7496**).  
-**Historical 1 s record:** 2026-10-21 to 2026-12-12 (53 days, 9,113,140 rows across BTC and ETH; includes both 2026-10-28 and 2026-11-25 settlements).  
+**Date of live settlement capture:** 2026-11-25, 06:55:00–08:05:00 UTC (BTC DVOL futures settlement window: 07:00:00–08:00:00 UTC; official BTC delivery price: **53.7496**).  
+**Historical 1 s record:** 2026-10-21 to 2026-12-17 (58 days, 9,971,412 rows across BTC and ETH; includes both 2026-10-28 and 2026-11-25 settlements and four synchronized platform outages).  
 **Perpetual funding record (B6):** 2026-10-15 to 2026-12-14 (60 full UTC days, 2,880 hourly rows + 24h 1-minute snapshots + live ticker probes across `BTC-PERPETUAL` and `ETH-PERPETUAL`).  
-**Config & code:** [`configs/recipe_v2023.toml`](configs/recipe_v2023.toml), [`src/dvolcheck/recipe.py`](src/dvolcheck/recipe.py), [`src/dvolcheck/book.py`](src/dvolcheck/book.py), [`src/dvolcheck/replay.py`](src/dvolcheck/replay.py), [`src/dvolcheck/funding.py`](src/dvolcheck/funding.py).  
-**Machine-readable tables:** [`results/nov25_summary.json`](results/nov25_summary.json), [`results/funding_audit_summary.json`](results/funding_audit_summary.json).
+**Coin-margined Greeks & WebSocket L2 audit:** 2026-12-18 live BTC/ETH near+far option chains (`n = 294` `public/ticker` Greeks) + 6-minute live WebSocket L2 depth & trade capture (`14:38:54–14:44:54 UTC`, 70,181 book snapshots, 249 option trades, 100.0% kept-strike coverage).  
+**Config & code:** [`configs/recipe_v2023.toml`](configs/recipe_v2023.toml), [`src/dvolcheck/recipe.py`](src/dvolcheck/recipe.py), [`src/dvolcheck/book.py`](src/dvolcheck/book.py), [`src/dvolcheck/replay.py`](src/dvolcheck/replay.py), [`src/dvolcheck/funding.py`](src/dvolcheck/funding.py), [`src/dvolcheck/greeks.py`](src/dvolcheck/greeks.py), [`src/dvolcheck/l2.py`](src/dvolcheck/l2.py).  
+**Machine-readable tables:** [`results/nov25_summary.json`](results/nov25_summary.json), [`results/funding_audit_summary.json`](results/funding_audit_summary.json), [`results/greeks_audit_summary.json`](results/greeks_audit_summary.json), [`results/l2_audit_summary.json`](results/l2_audit_summary.json).
 
 ---
 
@@ -157,10 +158,11 @@ Auditing all 53 daily 1 s files (`4,556,560` BTC rows and `4,556,580` ETH rows; 
 
 1. **Exact 0.01 quantization:** **0** off-grid rows out of 9,113,140. Almost all 1 s bars are flat OHLC (`open = high = low = close`), with only 9 non-flat rows in BTC and 4 in ETH.
 2. **Systematic ~15.5-minute single-second drop cadence:** Excluding the retention-truncated first day (2026-10-21) and three multi-minute outages, every normal day (49/49) is missing **91–112 s (median 97)** on BTC and **90–108 s (median 98)** on ETH. Single-second gaps (5,264 BTC / 5,248 ETH) recur with a tight inter-arrival median of **933 s (BTC)** and **932 s (ETH)** (p10 = 862–867 s, p90 = 962 s) — explaining the 4–6 missing seconds observed inside both settlement hours.
-3. **Three synchronized BTC+ETH publication outages ($\ge 60$ s):**
+3. **Synchronized BTC+ETH publication outages ($\ge 60$ s):**
    - `2026-11-10 09:01:04–09:32:42 UTC` (1,899 s BTC / 1,898 s ETH; 31.6 min)
    - `2026-11-20 19:28:27–21:08:26 UTC` (6,000 s BTC / 6,005 s ETH; 100.0 min)
    - `2026-11-27 09:01:04–09:28:51 UTC` (1,668 s BTC / 1,667 s ETH; 27.8 min)
+   - *Added in 2026-12-18 continuity refresh (58 days, `2026-10-21` to `2026-12-17`, `9,971,412` total rows):* `2026-12-15 09:01:14–09:40:35 UTC` (2,362 s BTC / 2,363 s ETH; 39.4 min) — confirming a recurring `09:01 UTC` synchronized maintenance window across Nov 10, Nov 27, and Dec 15.
 4. **Smoothness and 08:00 UTC expiry-roll continuity:** **94.91%** (BTC) and **95.69%** (ETH) of consecutive seconds show $|\Delta\text{DVOL}| = 0.00$; **99.75%+** move by $\le 0.01$ vol points per second. Across all 53 daily 07:59:59 → 08:00:00 UTC transitions (including weekly and monthly expiry rolls), the maximum single-second jump is **±0.01 vol points** (6 non-zero transitions on BTC, 5 on ETH).
 
 ---
@@ -225,17 +227,79 @@ Two microstructure properties explain the gap between trade-close rebuilds and p
 
 ---
 
-## 8. Honest Caveats & Unverified Items
+## 8. Coin-Margined Greeks & $|\Delta| \ge 0.05$ DVOL Cutoff Audit
 
-1. **L1 top-of-book proxy vs. L2 depth (`A2` untested directly):** `get_book_summary_by_currency` provides best bid/ask prices without resting sizes or levels 2–5, and no trade tape. While ETH tracked at the 0.01 rounding floor all hour, BTC's 07:20–07:50 ±0.03 excursion demonstrates that recording L2 depth books (`get_order_book` / WebSocket `book.*` channel) is required to eliminate the remaining ~0.008–0.03 BTC basis during thin-wing quoting and to test `A2` (`tick` vs. `tick_steps`).
-2. **Single live settlement day:** Option quotes were captured for one 70-minute window (2026-11-25, quiet-to-moderate vol). A stressed/fast-market day with active wide spreads (`is_wide` triggering on liquid strikes and exercising trade-VWAP / `past_mark` fallbacks) remains to be tested.
+![Deribit Coin-Margined Greeks & Delta-Cutoff Audit](results/figures/fig5_greeks_and_delta_cutoff.png)
+
+Deribit options are inverse (coin-margined): premiums are quoted and settled in coin ($V_{\text{coin}} = V_{\text{usd}} / F$), so the true coin-space hedge ratio in underlying units is the **premium-adjusted delta**
+$$\Delta_{\text{PA}} = F \frac{\partial V_{\text{coin}}}{\partial F} = \Delta_{\text{B76}} - V_{\text{coin}} = \begin{cases} +\dfrac{K}{F} N(d_2) & \text{(Call)} \\[6pt] -\dfrac{K}{F} N(-d_2) & \text{(Put)} \end{cases}$$
+which satisfies $\Delta_{\text{PA, C}} - \Delta_{\text{PA, P}} = K/F$ rather than $1$. Crucially, premium adjustment has **opposite magnitude effects on calls vs. puts**: paying option premium in coin reduces call $|\Delta|$ by $C_{\text{coin}}$, but **expands** put $|\Delta|$ by $P_{\text{coin}}$ (adding negative underlying exposure on top of $-N(-d_1)$). Similarly, coin-margined gamma satisfies $\Gamma_{\text{PA}} = \partial \Delta_{\text{PA}} / \partial F = \Gamma_{\text{B76}} - \Delta_{\text{PA}} / F$.
+
+Using number-generic exact `Fraction` and `float` formulas in [`src/dvolcheck/greeks.py`](src/dvolcheck/greeks.py) (max `|Exact − Float|` across sampled live options: **≤ 2.22 × 10⁻¹⁶** on delta, **≤ 7.59 × 10⁻¹⁹** on gamma, **≤ 1.42 × 10⁻¹⁴** on vega/theta; full output in [`results/greeks_audit_summary.json`](results/greeks_audit_summary.json)), we audited **294 live `public/ticker` options** across near (`08JAN27`) and far (`29JAN27`) expiries on 2026-12-18 plus the full 2026-11-25 settlement window:
+
+### Live `public/ticker.greeks` verification (`2026-12-18`, BTC $n = 172$, ETH $n = 122$)
+
+| Published Field | BTC Black-76 (365d) MAE | BTC Alt / Coin-Margined MAE | ETH Black-76 (365d) MAE | ETH Alt / Coin-Margined MAE | Finding |
+|---|---:|---:|---:|---:|---|
+| `greeks.delta` | **5.81 × 10⁻⁶** | 3.01 × 10⁻¹ (PA) / 4.50 × 10⁻⁵ (365.25d) | **6.21 × 10⁻⁶** | 2.86 × 10⁻¹ (PA) / 5.00 × 10⁻⁵ (365.25d) | Undiscounted Black-76, **365.0 d/yr** (7.7–8.1× vs 365.25d) |
+| `greeks.gamma` | **2.72 × 10⁻⁹** | 1.68 × 10⁻⁵ (`gamma_prem_adj`) | **1.96 × 10⁻⁸** | 4.88 × 10⁻⁴ (`gamma_prem_adj`) | Black-76 USD gamma (6,000–25,000× tighter than coin gamma) |
+| `greeks.vega` | **1.05 × 10⁻³** | 2.24 × 10¹ (coin) / 1.64 × 10⁻² (365.25d) | **3.23 × 10⁻⁵** | 7.90 × 10⁻¹ (coin) / 5.54 × 10⁻⁴ (365.25d) | USD per +1% IV, **365.0 d/yr** (15.6–17.1× vs 365.25d) |
+| `greeks.theta` | **1.69 × 10⁻³** | 2.18 × 10¹ (coin) / 1.55 × 10⁻² (365.25d) | **6.50 × 10⁻⁵** | 8.61 × 10⁻¹ (coin) / 5.90 × 10⁻⁴ (365.25d) | USD per calendar day, **365.0 d/yr** (9.1–9.2× vs 365.25d) |
+| `greeks.rho` | **3.34 × 10⁻⁴** (BS $r=0$) | 2.38 × 10¹ (Black-76 rho) | **1.02 × 10⁻⁵** (BS $r=0$) | 7.42 × 10⁻¹ (Black-76 rho) | **Spot Black-Scholes ($r=0$) rho**, NOT Black-76 (70,000× tighter) |
+
+- **100.0% `mark_iv` rounding-floor match:** **172/172** BTC and **122/122** ETH options fall inside the exact `±0.005%` `mark_iv` publication rounding band for `delta`, `vega`, and `theta` simultaneously, and published call-put parity $\Delta_C - \Delta_P = 1$ holds to `MAE = 8.4 × 10⁻⁵` (ETH) and `1.1 × 10⁻⁴` (BTC).
+
+### $|\Delta| \ge 0.05$ DVOL strike-cutoff verification (live 2026-12-18 & 2026-11-25 settlement)
+
+| Dataset / Asset | Published / Black-76 (`b76`) | Black-76 Parity Fwd (`b76_fwd`) | True Coin-Margined (`Δ_B76 − V_coin`) | Symmetric Shrink (`Δ − C/F`, `Δ + P/F`) | Strike Flips vs. Black-76 |
+|---|---:|---:|---:|---:|---|
+| **Live 2026-12-18 BTC** (`pub = 67.54`) | **67.557** (0 flips) | **67.557** (0 flips) | 67.518 (−0.039) | 67.518 (−0.039) | PA drops `far: 64000-C` |
+| **Live 2026-12-18 ETH** (`pub = 73.84`) | **73.845** (0 flips) | **73.845** (0 flips) | **75.241 (+1.396!)** | 73.794 (−0.050) | True PA drops `far: 2200-C` **& adds `far: 850-P`** |
+| **2026-11-25 BTC** (`EMA RMSE` / bias) | **0.01127** (−0.0014) | **0.01058** (−0.0025) | 0.05370 (−0.0476) | 0.05646 (−0.0506) | True PA drops `far: 75000-C` (2,530 s) & adds `near: 45000-P` (2,164 s); sym shrink drops `near: 45000-P` (1,402 s) |
+| **2026-11-25 ETH** (`EMA RMSE` / bias) | **0.00352** (+0.0012) | **0.00352** (+0.0012) | 0.00354 (+0.0013) | 0.00347 (+0.0010) | True PA adds `near: 1200-P` (562 s); sym shrink drops `near: 1200-P` (918 s) |
+
+Both live chains and the 2026-11-25 settlement window decisively prove that Deribit's DVOL $|\Delta| \ge 0.05$ filter uses **undiscounted Black-76 forward delta** (matching `public/ticker.greeks.delta` with 0 flips on live BTC and ETH), whereas substituting true coin-margined delta degrades 2026-11-25 BTC RMSE **4.8×** (`0.0537` vs `0.0113`) and inflates live ETH DVOL by **+1.396 vol points** by pulling deep-OTM put wings across the 0.05 cutoff.
+
+---
+
+## 9. Live WebSocket L2 Orderbook Depth, A2 Tick-Mode & Thin-Book Wing Audit
+
+![Deribit Live WebSocket L2 Depth, A2 Tick-Mode & Thin-Book Wing Audit](results/figures/fig6_l2_depth_and_wing_audit.png)
+
+To directly test the L1 thin-book hypothesis from Section 3 and evaluate `A2` (`tick` vs. `tick_steps`), we built a zero-dependency RFC 6455 WebSocket recorder and L2 replay auditor in [`src/dvolcheck/l2.py`](src/dvolcheck/l2.py) reusing `live.py`'s torn/merged NDJSON hardening (`repair_ndjson_tail`, partial-write rollback, and transparent `.ndjson.gz` reading). On **2026-12-18 (14:38:54–14:44:54 UTC)**, `dvolcheck record-l2` streamed **274 live channels** across BTC and ETH (`book.<inst>.none.10.100ms`, `trades.option.{BTC,ETH}.100ms`, `deribit_volatility_index.{btc,eth}_usd`) alongside 1 Hz REST quotes: **43,325 BTC** and **26,856 ETH** L2 snapshots, **173 BTC** and **76 ETH** live option trades, **0 reconnects**, **100.0% kept-strike L2 coverage**, stored in **8.85 MB** gzipped NDJSON (full metrics in [`results/l2_audit_summary.json`](results/l2_audit_summary.json)).
+
+### Live tracking comparison (`EMA(a, 240)` seeded from published DVOL, `t_server` alignment)
+
+| Asset & Window | Variant | $n$ | Bias | SD | MAE | RMSE | P95 | Max \|Err\| | Within ±0.01 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **BTC** (`14:39:02–14:44:53`, `dv=2`) | L1 Top-of-Book | 352 | −0.00551 | 0.00341 | 0.00557 | 0.00648 | 0.0111 | 0.0134 | 88.9% |
+| **BTC** (`14:39:02–14:44:53`, `dv=2`) | **L2 Fixed (`A2a`) / L2 Steps (`A2b`)** | 352 | **−0.00034** | **0.00294** | **0.00249** | **0.00296** | **0.0053** | **0.0080** | **100.0%** |
+| *BTC* | *L2 `DepthVolume` sweep (`1` / `2` / `5` BTC)* | 352 | −0.0015 / **−0.0003** / +0.0049 | — | — | 0.00322 / **0.00296** / 0.00722 | — | — | 100% / **100%** / 79.8% |
+| *BTC* | *Mark-price only* | 352 | +0.04578 | 0.02777 | 0.04585 | 0.05355 | 0.0803 | 0.0901 | 18.2% |
+| **ETH** (`14:39:05–14:44:53`, `dv=25`) | L1 Top-of-Book | 348 | −0.00095 | 0.00300 | 0.00266 | 0.00314 | 0.0057 | 0.0077 | 100.0% |
+| **ETH** (`14:39:05–14:44:53`, `dv=25`) | L2 Fixed (`A2a`) / L2 Steps (`A2b`) | 348 | −0.00136 | 0.00312 | 0.00280 | 0.00340 | 0.0062 | 0.0092 | 100.0% |
+| *ETH* | *L2 `DepthVolume` sweep (`2`/`10`/`20`/`25`/`30`/`50` ETH)* | 348 | — | — | — | 0.00328 / **0.00323** / 0.00332 / 0.00340 / 0.00368 / 0.00469 | — | — | 100% (`<=30`), 97.7% (`50`) |
+| *ETH* | *Mark-price only* | 348 | +0.01079 | 0.01442 | 0.01216 | 0.01801 | 0.0397 | 0.0479 | 62.1% |
+
+### Key empirical findings
+1. **BTC L2 depth cuts tracking RMSE by 54.3% to the exact quantization floor:** Upgrading from L1 top-of-book to live 2-BTC L2 depth VWAP cuts BTC EMA RMSE from `0.00648` to **`0.00296`** (`MAE = 0.00249` vs. the theoretical 0.01 rounding floor `MAE = 0.00250`, `RMSE = 0.00289`), collapses bias **16×** (`−0.00551 → −0.00034`), and puts **352/352 seconds (100.0%)** within ±0.01 vol points (non-quantization residual $\sqrt{0.00296^2 - 0.00289^2} \approx \mathbf{0.00064}$ vol points). The `DepthVolume` sweep (`1 / 2 / 5 BTC`) bottoms sharply at Deribit's documented **`2 BTC`**.
+2. **Thin-book ask/wing asymmetry explains the L1 negative bias:** On BTC, `13.12%` of call-shoulder quotes (`0.15–0.35` Δ), `6.55%` of ATM quotes, and `5.65%` of put-shoulder quotes had top-of-book size `< 2 BTC` — predominantly thin asks (`13.12%` vs. `0.0%` thin bids on call shoulders), causing L1 to systematically understate 2-BTC depth asks and producing a `+0.00679` vol-point mean `L2 − L1` raw basis (`max = 0.0414`). Individual wide-spaced put wings (`BTC-29JAN27-33000-P` $\Delta K = 2{,}500$, `35000-P` and `36000-P` $\Delta K = 1{,}500$) generated single-strike `|L2 − L1|` spikes up to **`0.01015` vol points**. On ETH, wing books were completely liquid (`0.0%` thin L1 quotes on both put and call wings), keeping L1 and L2 within `0.0003` RMSE of each other (with the ETH `DepthVolume` sweep favoring `10–25 ETH` and degrading above `30 ETH`).
+3. **Direct `A2` (`tick` vs. `tick_steps`) test:** On both BTC and ETH during this elevated-vol capture (`67.5%` / `73.9%` DVOL, 21d/42d expiries), every kept $|\Delta| \ge 0.05$ strike traded at `>= 0.005` coin where fixed `0.0005` and `tick_steps` coincide, yielding **`0.00000` vol-point A2 difference** on kept strikes. However, `A2` did separate on **4 deep-OTM ETH quotes** priced `< 0.005` (`past_mark` fallbacks: `188` fixed vs. `184` steps). Separating `A2` on kept DVOL strikes requires a lower-IV (< 45%) or short near-expiry (< 10 d) capture where $|\Delta| \approx 0.05$ options trade below `0.005` coin.
+4. **Exact `Fraction` vs. `float` parity on live L2 books:** Across sampled live L2 snapshots on both assets and both `A2` tick modes, `|Exact − Float|` is **≤ 1.42 × 10⁻¹⁴ vol points**.
+
+---
+
+## 10. Honest Caveats & Unverified Items
+
+1. **`A2` (`tick` vs. `tick_steps`) on kept strikes under low-IV / short-expiry regimes:** Live WebSocket L2 depth eliminated BTC's L1 thin-book bias (`RMSE 0.00648 → 0.00296`), and `A2` separated on 4 deep-OTM ETH quotes `< 0.005` coin (`is_wide` fallback count `188` vs `184`). Because 2026-12-18 30d IV was elevated (67–74%), all kept $|\Delta| \ge 0.05$ strikes sat above `0.005` coin; testing `A2` directly on kept strikes requires a lower-IV (< 45%) or short near-expiry (< 10 d) L2 capture.
+2. **Stressed-market `is_wide` & trade-VWAP fallbacks:** Both the 2026-11-25 settlement capture and the 2026-12-18 6-minute L2 capture occurred in orderly markets where kept liquid strikes rarely triggered `is_wide` (`0.0%` on 2026-12-18 kept strikes). A fast-market capture exercising active trade-VWAP and `past_mark` fallbacks on liquid strikes remains open.
 3. **Sub-0.001 settlement sampling rule (`1 s` vs. `4 s`):** Because published 1 s DVOL is quantized to 0.01, neither Oct 28 nor Nov 25 can distinguish 1 s from 4 s sampling or open vs. closed interval endpoints in Deribit's delivery TWAP calculation.
-4. **Exact boundary ties (`A3` `delta_inclusive`):** No option hit $|\Delta| = 0.050000$ exactly during the capture, leaving strict `<` vs. `<=` unresolved empirically.
+4. **Exact boundary ties (`A3` `delta_inclusive`):** No option hit $|\Delta| = 0.050000$ exactly during either capture, leaving strict `<` vs. `<=` unresolved empirically.
 5. **Historical perpetual mark-price availability (B6):** Deribit's public REST API does not archive historical perpetual `mark_price` (`public/get_mark_price_history` returns empty for perpetuals) or historical 1-minute `index_price` beyond 24 hours. Consequently, the 60-day from-scratch rebuild uses hourly trade closes (`get_tradingview_chart_data`, resolution 60) as an unsmoothed proxy for the 30-second EMA mark price, causing the ~0.27–0.35 bps hourly rebuild MAE and transient spikes during fast intra-hour liquidations.
 
 ---
 
-## 9. Reproduction
+## 11. Reproduction
 
 ```bash
 uv run --python 3.13 pytest -q                                       # unit & exact-path tests (no network)
@@ -245,6 +309,12 @@ uv run --python 3.13 --no-build --with matplotlib python scripts/make_figures.py
 uv run --python 3.13 dvolcheck fetch-funding --days 60               # fetch 60d BTC/ETH funding & candles
 uv run --python 3.13 dvolcheck audit-funding --out-json results/funding_audit_summary.json
 uv run --python 3.13 --no-build --with matplotlib python scripts/make_funding_figure.py  # B6 300 DPI figure
+uv run --python 3.13 dvolcheck audit-greeks --save-snapshot data/live/2026-12-18/greeks-snapshot.json \
+  --out-json results/greeks_audit_summary.json
+uv run --python 3.13 --no-build --with matplotlib python scripts/make_greeks_figure.py   # Greeks 300 DPI figure
+uv run --python 3.13 dvolcheck record-l2 --duration 360 --out data/live/2026-12-18-l2    # 6-min live WS L2 capture
+uv run --python 3.13 dvolcheck audit-l2 --capture-dir data/live/2026-12-18-l2 --out-json results/l2_audit_summary.json
+uv run --python 3.13 --no-build --with matplotlib python scripts/make_l2_figure.py       # L2 300 DPI figure
 ```
 
 Single-file CLI replay example:

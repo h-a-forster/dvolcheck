@@ -189,7 +189,7 @@ def snapshot_dvol_raw(
         raise ValueError(f"unknown price_mode {price_mode!r}")
     if fwd_mode not in ("parity", "underlying"):
         raise ValueError(f"unknown fwd_mode {fwd_mode!r}")
-    if delta_mode not in ("b76_underlying", "b76_fwd", "prem_adj"):
+    if delta_mode not in ("b76_underlying", "b76_fwd", "prem_adj", "prem_adj_shrink"):
         raise ValueError(f"unknown delta_mode {delta_mode!r}")
 
     num = cfg.num
@@ -327,11 +327,14 @@ def snapshot_dvol_raw(
 
         options: dict = {}
         src_map: dict = {}
-        for k, kind, price, src, mk, iv, up in rows_p:
+        for k, kind, price, src, _mk, iv, up in rows_p:
             f_delta = fwd if delta_mode == "b76_fwd" else up
             d = black.delta(f_delta, k, iv, t_yr, kind)
             if delta_mode == "prem_adj":
-                d = d - mk if kind == "C" else d + mk
+                d = d - black.price(f_delta, k, iv, t_yr, kind)
+            elif delta_mode == "prem_adj_shrink":
+                opt_p = black.price(f_delta, k, iv, t_yr, kind)
+                d = d - opt_p if kind == "C" else d + opt_p
             options.setdefault(k, {})[kind] = (price, d)
             src_map[(k, kind)] = src
 

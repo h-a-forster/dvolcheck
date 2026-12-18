@@ -15,6 +15,7 @@ others and makes `run` return False, so the process exits non-zero and its servi
 from __future__ import annotations
 
 import datetime as dt
+import gzip
 import json
 import os
 import threading
@@ -105,8 +106,10 @@ def iter_ndjson(
     *,
     required_keys: tuple[str, ...] = (),
 ) -> Iterator[dict]:
-    """Yield JSON object records from an NDJSON file, tolerating torn or merged lines."""
-    with open(path, encoding="utf-8", errors="replace") as f:
+    """Yield JSON object records from an NDJSON (or `.ndjson.gz`) file, tolerating torn or merged lines."""
+    p = Path(path)
+    opener = gzip.open if p.suffix == ".gz" else open
+    with opener(p, "rt", encoding="utf-8", errors="replace") as f:
         for line in f:
             s = line.strip()
             if not s:
