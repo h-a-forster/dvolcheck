@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from dvolcheck import black, book, live, replay
+from dvolcheck import black, book, live, recipe, replay
 from dvolcheck.__main__ import main
 
 UTC = dt.UTC
@@ -207,3 +207,54 @@ def test_replay_loaders_tolerate_torn_and_merged_ndjson(tmp_path):
     )
     snaps = list(replay.iter_snapshots(corrupt_opts))
     assert len(snaps) == 90 and snaps[0].t_req_s == t0 and snaps[-1].t_req_s == t0 + 89
+
+
+def test_replay_crossed_quote_and_switch_exact_float_parity(tmp_path):
+    """Crossed bid > ask in live snapshots must fall back identically in fast & sensitivity modes."""
+    _, opt_path, _, _ = _write_synthetic_capture(tmp_path)
+    snaps = list(replay.iter_snapshots(opt_path))
+    snap = snaps[75]
+
+    # Inject a crossed quote on an ATM-nearby liquid strike (57000 P) in the far expiry
+    far_exp = max(snap.chains)
+    crossed_rows = []
+    empty_rows = []
+    for r in snap.chains[far_exp]:
+        if r.strike == 57000 and r.kind == "P":
+            crossed_rows.append(r._replace(bid=round(r.mark + 0.02, 4), ask=round(max(0.0005, r.mark - 0.02), 4)))
+            empty_rows.append(r._replace(bid=None, ask=None))
+        else:
+            crossed_rows.append(r)
+            empty_rows.append(r)
+    snap_crossed = snap._replace(chains={**snap.chains, far_exp: crossed_rows})
+    snap_empty = snap._replace(chains={**snap.chains, far_exp: empty_rows})
+
+    cfg_ex = book.load_config(CONFIG, num=Fraction)
+    cfg_fl = book.load_config(CONFIG, num=float)
+
+    for kw in (
+        {},
+        {"price_mode": "tob_mark"},
+        {"price_mode": "tob_nowide"},
+        {"fwd_mode": "underlying"},
+        {"delta_mode": "b76_fwd"},
+        {"delta_mode": "prem_adj"},
+        {"delta_mode": "prem_adj_shrink"},
+    ):
+        vc_ex, _, _, kc_ex = replay.snapshot_dvol_raw(snap_crossed, cfg_ex, **kw)
+        ve_ex, _, _, ke_ex = replay.snapshot_dvol_raw(snap_empty, cfg_ex, **kw)
+        vc_fl, _, _, kc_fl = replay.snapshot_dvol_raw(snap_crossed, cfg_fl, **kw)
+        assert vc_ex == ve_ex
+        assert kc_ex == ke_ex == kc_fl
+        assert abs(float(vc_ex) - vc_fl) < 1e-10
+
+    # Non-finite quotes must raise RecipeError across both fast and sensitivity paths
+    for bad_bid, bad_ask in ((float("nan"), 0.05), (0.05, float("inf"))):
+        bad_rows = [
+            r._replace(bid=bad_bid, ask=bad_ask) if (r.strike == 57000 and r.kind == "P") else r
+            for r in snap.chains[far_exp]
+        ]
+        snap_bad = snap._replace(chains={**snap.chains, far_exp: bad_rows})
+        for kw in ({}, {"price_mode": "tob_nowide", "fwd_mode": "underlying"}, {"fwd_mode": "underlying"}):
+            with pytest.raises(recipe.RecipeError, match="non-finite"):
+                replay.snapshot_dvol_raw(snap_bad, cfg_fl, **kw)

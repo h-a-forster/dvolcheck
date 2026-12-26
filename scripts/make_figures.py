@@ -426,33 +426,42 @@ def make_fig3(summary: dict, series: dict) -> None:
 
 
 def make_fig4(summary: dict) -> None:
-    """1x2 panel: 53-day 1 s published DVOL missing-second cadence/outages and 1 s step distribution."""
+    """1x2 panel: full continuous 1 s published DVOL missing-second cadence/outages and 1 s step distribution."""
     fig, (ax_l, ax_r) = plt.subplots(
         1, 2, figsize=(13.5, 4.9), gridspec_kw={"width_ratios": [1.3, 1.0], "wspace": 0.25}
     )
 
     hb = summary["historical_1s"]["BTC"]
     he = summary["historical_1s"]["ETH"]
+    n_days = hb["days"]
+    first_day = hb["first_day"]
+    last_day = hb["last_day"]
+    tot_rows_m = (hb["total_rows"] + he["total_rows"]) / 1e6
 
     dates = [dt.datetime.strptime(x["date"], "%Y-%m-%d").replace(tzinfo=UTC) for x in hb["daily_missing"]]
     miss_b = [x["missing"] for x in hb["daily_missing"]]
     miss_e = [x["missing"] for x in he["daily_missing"]]
+    miss_by_day = {x["date"]: x["missing"] for x in hb["daily_missing"]}
 
-    ax_l.plot(dates, miss_b, color=NAVY, marker="o", markersize=3.5, linewidth=1.3, label="BTC missing s/day")
+    ax_l.plot(dates, miss_b, color=NAVY, marker="o", markersize=3.2, linewidth=1.25, label="BTC missing s/day")
     ax_l.plot(
-        dates, miss_e, color=TEAL, marker="x", markersize=4.0, linewidth=1.0, alpha=0.85, label="ETH missing s/day"
+        dates, miss_e, color=TEAL, marker="x", markersize=3.6, linewidth=0.95, alpha=0.85, label="ETH missing s/day"
     )
     ax_l.set_yscale("log")
-    ax_l.set_ylim(50, 22000)
-    ax_l.axhspan(90, 112, color=SKY, alpha=0.18, label="Normal cadence (90-112 s/day)")
+    ax_l.set_ylim(50, 26000)
+    norm_lo = min(hb["normal_day_missing"]["min"], he["normal_day_missing"]["min"])
+    norm_hi = max(hb["normal_day_missing"]["max"], he["normal_day_missing"]["max"])
+    ax_l.axhspan(norm_lo, norm_hi, color=SKY, alpha=0.18, label=f"Normal cadence ({norm_lo}-{norm_hi} s/day)")
 
-    # Annotate the retention cut and 3 outages cleanly without overlap
-    outage_notes = [
-        ("2026-10-21", 7800, "Oct 21\nretention cut", (14, 4), "left"),
-        ("2026-11-10", 1993, "Nov 10\n31.6m outage", (-6, 18), "center"),
-        ("2026-11-20", 6263, "Nov 20\n100.0m outage", (0, 14), "center"),
-        ("2026-11-27", 1777, "Nov 27\n27.8m outage", (14, 16), "left"),
-    ]
+    # Annotate retention cut and every >= 60 s outage dynamically
+    outage_notes = [("2026-10-21", miss_by_day.get("2026-10-21", 7800), "Oct 21\nretention cut", (14, 4), "left")]
+    offsets = [(-8, 18), (0, 14), (10, 16), (-12, 16), (8, 16)]
+    for idx, o in enumerate(hb["outages_ge_60s"]):
+        dstr = o["date"]
+        d_dt = dt.datetime.strptime(dstr, "%Y-%m-%d").replace(tzinfo=UTC)
+        lbl = f"{d_dt.strftime('%b %d')}\n{o['missing_s'] / 60:.1f}m outage"
+        offs = offsets[idx % len(offsets)]
+        outage_notes.append((dstr, miss_by_day.get(dstr, o["missing_s"]), lbl, offs, "center"))
     for dstr, yv, txt, offs, ha in outage_notes:
         dx = dt.datetime.strptime(dstr, "%Y-%m-%d").replace(tzinfo=UTC)
         ax_l.annotate(
@@ -461,16 +470,16 @@ def make_fig4(summary: dict) -> None:
             xytext=offs,
             textcoords="offset points",
             ha=ha,
-            fontsize=7.6,
+            fontsize=7.4,
             color="#333333",
             arrowprops={"arrowstyle": "->", "color": "#555555", "lw": 0.8},
         )
 
     ax_l.xaxis.set_major_formatter(mdates.DateFormatter("%b %d", tz=UTC))
-    ax_l.xaxis.set_major_locator(mdates.DayLocator(interval=7))
+    ax_l.xaxis.set_major_locator(mdates.DayLocator(interval=9))
     ax_l.set_ylabel("Missing Seconds per UTC Day (log scale)")
     ax_l.set_xlabel("UTC Date (2026)")
-    ax_l.set_title("Daily Missing Seconds Across 53-Day 1 s Record (9.1M Rows)", pad=8)
+    ax_l.set_title(f"Daily Missing Seconds Across {n_days}-Day 1 s Record ({tot_rows_m:.2f}M Rows)", pad=8)
     ax_l.legend(loc="upper right", fontsize=8.0)
 
     # Right panel: 1-second |delta DVOL| distribution (log y-axis)
@@ -480,8 +489,8 @@ def make_fig4(summary: dict) -> None:
 
     x = np.arange(len(cats))
     w = 0.38
-    ax_r.bar(x - w / 2, btc_pct, width=w, color=NAVY, label="BTC (4.56M rows)")
-    ax_r.bar(x + w / 2, eth_pct, width=w, color=TEAL, label="ETH (4.56M rows)")
+    ax_r.bar(x - w / 2, btc_pct, width=w, color=NAVY, label=f"BTC ({hb['total_rows'] / 1e6:.2f}M rows)")
+    ax_r.bar(x + w / 2, eth_pct, width=w, color=TEAL, label=f"ETH ({he['total_rows'] / 1e6:.2f}M rows)")
     ax_r.set_yscale("log")
     ax_r.set_ylim(0.001, 320)
     ax_r.set_xticks(x)
@@ -495,12 +504,13 @@ def make_fig4(summary: dict) -> None:
         ax_r.text(i - w / 2, bp * 1.20, fmt.format(bp), ha="center", va="bottom", fontsize=6.8, color=NAVY, rotation=38)
         ax_r.text(i + w / 2, ep * 1.20, fmt.format(ep), ha="center", va="bottom", fontsize=6.8, color=TEAL, rotation=38)
 
+    max_roll = max(hb["roll_0800_jumps"]["max_abs"], he["roll_0800_jumps"]["max_abs"])
     note = (
-        f"100% on 0.01 grid (0 off-grid rows)\n"
+        f"100% on 0.01 grid ({hb['off_001_grid'] + he['off_001_grid']} off-grid rows)\n"
         f"Single-second drop median interval:\n"
         f"  BTC {hb['inter_gap_s']['median']:.0f} s  |  ETH {he['inter_gap_s']['median']:.0f} s (~15.5 min)\n"
-        f"07:59:59 -> 08:00:00 roll jump (53 d):\n"
-        f"  Max |Δ| = 0.01 vol pts (BTC & ETH)"
+        f"07:59:59 -> 08:00:00 roll jump ({n_days} d):\n"
+        f"  Max |Δ| = {max_roll:.2f} vol pts (BTC & ETH)"
     )
     ax_r.text(
         0.97,
@@ -515,7 +525,7 @@ def make_fig4(summary: dict) -> None:
     ax_r.legend(loc="lower left", fontsize=8.0)
 
     fig.suptitle(
-        "Published 1 s DVOL Completeness, Cadence, and Microstructure Continuity (2026-10-21 to 2026-12-12)",
+        f"Published 1 s DVOL Completeness, Cadence, and Microstructure Continuity ({first_day} to {last_day})",
         fontsize=12.5,
         fontweight="bold",
         y=0.99,

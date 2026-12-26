@@ -424,14 +424,16 @@ def _eval_chain_dvol_for_delta_mode(
             iv = float(o["mark_iv"]) / 100.0
             underlyings.append(up)
             bid, ask = o.get("best_bid_price"), o.get("best_ask_price")
-            if (
-                bid is not None
-                and ask is not None
-                and float(bid) <= float(ask)
-                and not recipe.is_wide(float(bid), float(ask), **sp)
-            ):
-                mid = (float(bid) + float(ask)) / 2.0
-                price = mid
+            if bid is not None and ask is not None:
+                bv, av = float(bid), float(ask)
+                if not (math.isfinite(bv) and math.isfinite(av)) or bv < 0.0 or av < 0.0:
+                    raise GreeksError(f"invalid bid/ask ({bid!r}, {ask!r}) for {o['instrument_name']}")
+                if bv <= av and not recipe.is_wide(bv, av, **sp):
+                    mid = (bv + av) / 2.0
+                    price = mid
+                else:
+                    mid = None
+                    price = mk
             else:
                 mid = None
                 price = mk

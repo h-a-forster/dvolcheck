@@ -90,6 +90,11 @@ def npdf(x, *, digits: int = 50):
 
 def d1_d2(fwd, strike, sigma, t, *, digits: int = 50):
     """(d1, d2) = (ln(F/K) +- sigma^2 t / 2) / (sigma sqrt t). Floats, or Decimals at `digits` + 10 digits."""
+    vals = (fwd, strike, sigma, t)
+    if any(isinstance(v, bool) for v in vals):
+        raise ValueError(f"booleans are not valid numeric inputs: {vals!r}")
+    if any((isinstance(v, float) and not math.isfinite(v)) or (isinstance(v, D) and not v.is_finite()) for v in vals):
+        raise ValueError(f"need finite F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
     if not (fwd > 0 and strike > 0 and sigma > 0 and t > 0):
         raise ValueError(f"need F, K, sigma, t > 0, got {fwd}, {strike}, {sigma}, {t}")
     if (

@@ -431,3 +431,16 @@ def test_cli_fetch_audit_verify_end_to_end(funding_stub, tmp_path, capsys):
 
     rc3 = main(["verify", "--data-dir", str(tmp_path)])
     assert rc3 == 0
+
+
+def test_funding_rejects_nonfinite_and_bool_inputs():
+    with pytest.raises(FundingError, match="non-finite"):
+        funding_rate(float("nan"), 100.0)
+    with pytest.raises(FundingError, match="non-finite"):
+        funding_rate(float("inf"), 100.0)
+    with pytest.raises(FundingError, match="non-finite"):
+        dampened_rate(float("nan"))
+    with pytest.raises(FundingError, match="boolean"):
+        dampened_rate(True)
+    with pytest.raises(FundingError, match="boolean"):
+        funding_rate(True, 100.0)

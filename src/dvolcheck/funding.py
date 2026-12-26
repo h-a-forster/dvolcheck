@@ -81,11 +81,21 @@ class FundingError(ValueError):
 
 def _coerce_num(x, ref_is_float: bool):
     """Keep Fraction exact on the reference path; convert to float only when the caller uses floats."""
+    if isinstance(x, bool):
+        raise FundingError(f"booleans are not valid numeric inputs: {x!r}")
     if ref_is_float:
-        return float(x)
+        v = float(x)
+        if not math.isfinite(v):
+            raise FundingError(f"non-finite numeric input {x!r}")
+        return v
     if isinstance(x, float):
         raise FundingError(f"mixed float {x!r} on exact rational path; pass Fraction, int, or str")
-    return x if isinstance(x, Fraction) else Fraction(x)
+    if isinstance(x, Fraction):
+        return x
+    try:
+        return Fraction(x)
+    except (ValueError, TypeError) as exc:
+        raise FundingError(f"invalid numeric input {x!r}") from exc
 
 
 def instrument_cap(instrument: str) -> Fraction:

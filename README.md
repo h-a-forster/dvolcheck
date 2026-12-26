@@ -30,7 +30,7 @@ Zero runtime dependencies (Python 3.13 stdlib only, including a zero-dependency 
 
 ## Headline Empirical Results (2026-11-25 Settlement Window, 07:00–08:00 UTC)
 
-Full analysis, tables, microstructure forensics, and 58-day 1 s feed diagnostics are in **[REPORT.md](REPORT.md)** (machine-readable summary in [`results/nov25_summary.json`](results/nov25_summary.json)).
+Full analysis, tables, microstructure forensics, and 65-day 1 s feed diagnostics are in **[REPORT.md](REPORT.md)** and **[results/REPORT.md](results/REPORT.md)** (machine-readable summary in [`results/nov25_summary.json`](results/nov25_summary.json)).
 
 | Asset | Recipe Variant | $n$ | Published Mean | Reconstructed Mean | Bias | MAE | RMSE | Max \|Err\| | Within ±0.01 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -43,7 +43,7 @@ Full analysis, tables, microstructure forensics, and 58-day 1 s feed diagnostics
 
 - **Settlement delivery check:** On 2026-11-25 (official BTC futures delivery **53.7496**), reconstructed `EMA(a, 240)` TWAP lands at **53.7494** (−0.0002 vs. delivery) and published 1 s TWAP at **53.7502** (+0.0006), whereas unsmoothed `DVOL.Raw` sits +0.0346 too high — confirming futures settle on the EMA-smoothed index. See also [`results/settlement-2026-10-28.md`](results/settlement-2026-10-28.md) and [`results/settlement-2026-11-25.md`](results/settlement-2026-11-25.md).
 - **Methodology switches resolved:** Recursive EMA with $\alpha = 2 / (240 + 1)$ at 1 s cadence (`form="a"`) produces a sharp RMSE minimum at `N = 240`, ruling out 240-point finite windows (`form="b"`, 1.8–6× worse) and $\alpha = 1/240$ (`form="c"`, 4.4–14.5× worse). Standard Black-76 forward delta at $|\Delta| \ge 0.05$ and Step 5 put-call parity forward both beat alternatives.
-- **58-day 1 s feed audit (9.97M rows, 2026-10-21 to 2026-12-17):** 100% of values lie on the 0.01 grid; normal days drop a median of 97–98 single seconds (~1 every 15.5 min); four synchronized BTC+ETH outages lasted 27.8–100.0 min (including a recurring `09:01 UTC` maintenance window on Nov 10, Nov 27, and Dec 15); 08:00 UTC expiry rolls never jumped by more than ±0.01 vol points.
+- **65-day 1 s feed audit (11.18M rows, 2026-10-21 to 2026-12-24):** 100% of values lie on the 0.01 grid; normal days drop a median of 96–97 single seconds (~1 every 15.5 min); four synchronized BTC+ETH outages lasted 27.8–100.0 min (including a recurring `09:01 UTC` maintenance window on Nov 10, Nov 27, and Dec 15); 08:00 UTC expiry rolls never jumped by more than ±0.01 vol points.
 
 ![Settlement-Window Rebuild (BTC & ETH)](results/figures/fig1_settlement_window_rebuild.png)
 
@@ -126,7 +126,7 @@ uv run --python 3.13 --no-build --with matplotlib python scripts/make_l2_figure.
 - `src/dvolcheck/greeks.py` — Number-generic Black-76 & coin-margined Greeks, live `public/ticker.greeks` verifier, and $|\Delta| \ge 0.05$ cutoff auditor
 - `src/dvolcheck/l2.py` — Zero-dependency RFC 6455 WebSocket L2 orderbook/trade recorder (with `live.py` NDJSON hardening & `.ndjson.gz` support) and L1-vs-L2 wing auditor
 - `src/dvolcheck/dvol.py`, `live.py`, `deribit_rest.py` — Resumable history fetcher, manifest verifier, live REST recorder
-- `REPORT.md`, `results/*_summary.json`, `results/figures/` — Empirical findings, derived tables, and 300 DPI figures
+- `REPORT.md`, `results/REPORT.md`, `results/*_summary.json`, `results/figures/` — Empirical findings, Milestone 1 tracking-error report, derived tables, and 300 DPI figures
 
 ## License
 

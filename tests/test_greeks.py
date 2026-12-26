@@ -364,5 +364,72 @@ def test_live_greeks_audit_and_cli_against_stub(tmp_path, capsys):
             "b76",
         )
         assert v_cross == pytest.approx(v_mark, abs=1e-12)
+
+        # Negative bid/ask must raise GreeksError rather than producing a negative mid
+        neg_opts = [dict(o) for o in btc_blk["options"]]
+        neg_opts[len(neg_opts) // 2]["best_bid_price"] = -0.02
+        neg_opts[len(neg_opts) // 2]["best_ask_price"] = -0.01
+        with pytest.raises(greeks.GreeksError, match="invalid bid/ask"):
+            greeks._eval_chain_dvol_for_delta_mode(
+                neg_opts,
+                int(btc_blk["snapshot_s"]),
+                int(btc_blk["near_expiry_s"]),
+                int(btc_blk["far_expiry_s"]),
+                cfg,
+                "b76",
+            )
     finally:
         srv.shutdown()
+
+
+def test_greeks_battery_12_regimes_exact_and_delta_cutoff_tie():
+    """12-regime Greeks battery: exact identities, float parity <= 1e-12, call/put sign, |delta|=0.05 tie."""
+    regimes = [
+        (F(50000), F(32000), F("0.55"), F(30, 365)),
+        (F(50000), F(45000), F("0.55"), F(30, 365)),
+        (F(50000), F(50000), F("0.55"), F(30, 365)),
+        (F(50000), F(65000), F("0.55"), F(30, 365)),
+        (F(2000), F(1100), F("0.75"), F(14, 365)),
+        (F(2000), F(2000), F("0.75"), F(14, 365)),
+        (F(2000), F(3200), F("0.75"), F(14, 365)),
+        (F(90000), F(85000), F("0.20"), F(7, 365)),
+        (F(90000), F(95000), F("0.20"), F(7, 365)),
+        (F(60000), F(40000), F("1.80"), F(60, 365)),
+        (F(60000), F(110000), F("1.80"), F(60, 365)),
+        (F(3500), F(3500), F("0.35"), F(180, 365)),
+    ]
+    for fwd, k, sig, t in regimes:
+        gc = greeks.compute_greeks(fwd, k, sig, t, "C")
+        gp = greeks.compute_greeks(fwd, k, sig, t, "P")
+        assert gc.price_coin - gp.price_coin == 1 - k / fwd
+        assert gc.delta_b76 - gp.delta_b76 == 1
+        assert gc.delta_prem_adj - gp.delta_prem_adj == k / fwd
+        assert 0 < gc.delta_prem_adj < gc.delta_b76
+        assert gp.delta_prem_adj < gp.delta_b76 < 0
+        assert abs(gp.delta_prem_adj) > abs(gp.delta_b76)
+        assert gc.gamma_b76 == gp.gamma_b76 > 0
+        assert gc.vega_usd == gp.vega_usd > 0
+        assert gc.theta_usd == gp.theta_usd < 0
+        assert gc.rho_bs - gp.rho_bs == k * t / F(100)
+        for kind, g_ex in (("C", gc), ("P", gp)):
+            g_fl = greeks.compute_greeks(float(fwd), float(k), float(sig), float(t), kind)
+            for fld in (
+                "price_coin",
+                "delta_b76",
+                "delta_prem_adj",
+                "gamma_b76",
+                "gamma_prem_adj",
+                "vega_usd",
+                "theta_usd",
+                "rho_bs",
+                "rho_b76",
+            ):
+                assert getattr(g_fl, fld) == pytest.approx(float(getattr(g_ex, fld)), rel=1e-12, abs=1e-15)
+
+    # Exact |delta| == 0.05 boundary tie: inclusive=False keeps it, inclusive=True drops it
+    from dvolcheck import recipe
+
+    assert not recipe.delta_discarded(F("0.05"), cutoff=F("0.05"), inclusive=False)
+    assert not recipe.delta_discarded(F("-0.05"), cutoff=F("0.05"), inclusive=False)
+    assert recipe.delta_discarded(F("0.05"), cutoff=F("0.05"), inclusive=True)
+    assert recipe.delta_discarded(F("-0.05"), cutoff=F("0.05"), inclusive=True)

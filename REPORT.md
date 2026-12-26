@@ -1,9 +1,9 @@
 # Empirical Audit & Settlement-Window Rebuild of Deribit DVOL
 
 **Date of live settlement capture:** 2026-11-25, 06:55:00–08:05:00 UTC (BTC DVOL futures settlement window: 07:00:00–08:00:00 UTC; official BTC delivery price: **53.7496**).  
-**Historical 1 s record:** 2026-10-21 to 2026-12-17 (58 days, 9,971,412 rows across BTC and ETH; includes both 2026-10-28 and 2026-11-25 settlements and four synchronized platform outages).  
+**Historical 1 s record:** 2026-10-21 to 2026-12-24 (65 days, 11,179,689 rows across BTC and ETH; includes both 2026-10-28 and 2026-11-25 settlements and four synchronized platform outages).  
 **Perpetual funding record (B6):** 2026-10-15 to 2026-12-14 (60 full UTC days, 2,880 hourly rows + 24h 1-minute snapshots + live ticker probes across `BTC-PERPETUAL` and `ETH-PERPETUAL`).  
-**Coin-margined Greeks & WebSocket L2 audit:** 2026-12-18 live BTC/ETH near+far option chains (`n = 294` `public/ticker` Greeks) + 6-minute live WebSocket L2 depth & trade capture (`14:38:54–14:44:54 UTC`, 70,181 book snapshots, 249 option trades, 100.0% kept-strike coverage).  
+**Coin-margined Greeks & WebSocket L2 audit:** 2026-12-18 live BTC/ETH near+far option chains (`n = 294` `public/ticker` Greeks) + 6-minute live WebSocket L2 depth & trade capture (`14:38:53–14:44:54 UTC`, 70,181 book snapshots, 249 option trades, 100.0% kept-strike coverage).  
 **Config & code:** [`configs/recipe_v2023.toml`](configs/recipe_v2023.toml), [`src/dvolcheck/recipe.py`](src/dvolcheck/recipe.py), [`src/dvolcheck/book.py`](src/dvolcheck/book.py), [`src/dvolcheck/replay.py`](src/dvolcheck/replay.py), [`src/dvolcheck/funding.py`](src/dvolcheck/funding.py), [`src/dvolcheck/greeks.py`](src/dvolcheck/greeks.py), [`src/dvolcheck/l2.py`](src/dvolcheck/l2.py).  
 **Machine-readable tables:** [`results/nov25_summary.json`](results/nov25_summary.json), [`results/funding_audit_summary.json`](results/funding_audit_summary.json), [`results/greeks_audit_summary.json`](results/greeks_audit_summary.json), [`results/l2_audit_summary.json`](results/l2_audit_summary.json).
 
@@ -59,15 +59,15 @@ Both BTC and ETH exhibit a sharp V-shaped RMSE minimum at **recursive EMA with $
 
 | EMA Specification | BTC Bias (`t_srv`) | BTC RMSE (`t_srv`) | BTC Max | ETH Bias (`t_srv`) | ETH RMSE (`t_srv`) | ETH Max |
 |---|---:|---:|---:|---:|---:|---:|
-| `form="a", N=180` ($\alpha = 2/181$) | +0.0074 | 0.0170 | 0.0503 | +0.0065 | 0.0175 | 0.0861 |
-| `form="a", N=210` ($\alpha = 2/211$) | +0.0030 | 0.0124 | 0.0366 | +0.0039 | 0.0088 | 0.0429 |
+| `form="a", N=180` ($\alpha = 2/181$) | +0.0073 | 0.0170 | 0.0503 | +0.0065 | 0.0175 | 0.0861 |
+| `form="a", N=210` ($\alpha = 2/211$) | +0.0030 | 0.0123 | 0.0366 | +0.0039 | 0.0088 | 0.0429 |
 | `form="a", N=235` ($\alpha = 2/236$) | −0.0007 | 0.0112 | 0.0335 | +0.0016 | 0.0037 | 0.0114 |
 | **`form="a", N=240` ($\alpha = 2/241$)** | **−0.0014** | **0.0113** | **0.0342** | **+0.0012** | **0.0035** | **0.0143** |
 | `form="a", N=245` ($\alpha = 2/246$) | −0.0021 | 0.0115 | 0.0352 | +0.0007 | 0.0039 | 0.0173 |
 | `form="a", N=270` ($\alpha = 2/271$) | −0.0057 | 0.0140 | 0.0513 | −0.0015 | 0.0088 | 0.0412 |
 | `form="a", N=300` ($\alpha = 2/301$) | −0.0100 | 0.0186 | 0.0681 | −0.0043 | 0.0156 | 0.0712 |
 | `form="b", N=240` (240-pt finite window) | +0.0094 | 0.0207 | 0.0647 | +0.0081 | 0.0214 | 0.0946 |
-| `form="c", N=240` ($\alpha = 1/240$) | −0.0348 | 0.0497 | 0.1559 | −0.0211 | 0.0511 | 0.1973 |
+| `form="c", N=240` ($\alpha = 1/240$) | −0.0347 | 0.0497 | 0.1559 | −0.0211 | 0.0511 | 0.1973 |
 | `form="c", N=120` ($\alpha = 1/120 \approx 2/241$) | −0.0012 | 0.0112 | 0.0340 | +0.0013 | 0.0035 | 0.0137 |
 
 *Note:* Applying `EMA(a, 240)` to variance before taking the square root yields nearly identical tracking (`RMSE = 0.01157` vs `0.01159` on BTC; `0.00378` vs `0.00381` on ETH) and cannot be separated from EMA on `DVOL.Raw` within 0.01 rounding. Seeding at 06:55:00 UTC with published DVOL vs. unseeded `DVOL.Raw[0]` changes 07:00–08:00 RMSE by `< 0.0001` vol points because $(239/241)^{300} = 0.082$ decays rapidly during the 5-minute pre-settlement warmup.
@@ -82,16 +82,16 @@ Both BTC and ETH exhibit a sharp V-shaped RMSE minimum at **recursive EMA with $
 | Price: top-of-book unfiltered (no `is_wide`) | 53.7485 | −0.0018 | 0.0116 | 0.0342 | 66.6877 | +0.0010 | 0.0038 | 0.0143 |
 | Price: `mark_price` only | 53.7140 | −0.0363 | 0.0572 | 0.1312 | 66.7778 | +0.0912 | 0.0944 | 0.1361 |
 | Depth proxy: +1 tick spread widening | 53.7496 | −0.0006 | 0.0117 | 0.0342 | 66.6966 | +0.0100 | 0.0116 | 0.0242 |
-| Depth proxy: +2 ticks spread widening | 53.7347 | −0.0156 | 0.0412 | 0.1542 | 66.7549 | +0.0682 | 0.0770 | 0.1313 |
+| Depth proxy: +2 ticks spread widening | 53.7347 | −0.0156 | 0.0412 | 0.1542 | 66.7548 | +0.0682 | 0.0770 | 0.1313 |
 | Forward: `underlying_price` (skip Step 5 parity) | 53.7457 | −0.0046 | 0.0130 | 0.0369 | 66.6897 | +0.0031 | 0.0053 | 0.0141 |
-| Delta: Black-76 using parity forward | 53.7474 | −0.0029 | 0.0109 | 0.0349 | 66.6877 | +0.0010 | 0.0038 | 0.0142 |
+| Delta: Black-76 using parity forward | 53.7474 | −0.0029 | 0.0109 | 0.0349 | 66.6876 | +0.0010 | 0.0038 | 0.0142 |
 | Delta: true coin-margined ($\Delta_{\text{B76}} - V_{\text{coin}}$, see §8) | 53.7022 | −0.0481 | 0.0541 | 0.0989 | 66.6878 | +0.0011 | 0.0038 | 0.0140 |
-| Delta: symmetric magnitude shrink (2026-12-14 baseline) | 53.6993 | −0.0510 | 0.0569 | 0.1020 | 66.6875 | +0.0009 | 0.0038 | 0.0145 |
+| Delta: symmetric magnitude shrink (2026-12-14 baseline) | 53.6992 | −0.0510 | 0.0569 | 0.1020 | 66.6875 | +0.0009 | 0.0038 | 0.0145 |
 | A3: `delta_cutoff <= 0.05` (inclusive) | 53.7485 | −0.0018 | 0.0116 | 0.0342 | 66.6877 | +0.0010 | 0.0038 | 0.0143 |
 | A3: `delta_cutoff = 0.04` | 54.0370 | +0.2867 | 0.5835 | 1.7894 | 66.8760 | +0.1894 | 0.1895 | 0.2039 |
 | A3: `delta_cutoff = 0.06` | 53.6269 | −0.1233 | 0.1270 | 0.1844 | 66.6875 | +0.0009 | 0.0038 | 0.0145 |
-| A3: `delta_cutoff = 0.00` (no delta cut) | 58.7053 | +4.9550 | 4.9575 | 5.2495 | 71.1310 | +4.4444 | 4.4460 | 4.6602 |
-| A4: `day_count = "minutes"` | 53.7488 | −0.0015 | 0.0115 | 0.0339 | 66.6880 | +0.0014 | 0.0039 | 0.0139 |
+| A3: `delta_cutoff = 0.00` (no delta cut) | 58.7053 | +4.9550 | 4.9575 | 5.2495 | 71.1310 | +4.4443 | 4.4460 | 4.6602 |
+| A4: `day_count = "minutes"` | 53.7487 | −0.0015 | 0.0115 | 0.0339 | 66.6880 | +0.0013 | 0.0039 | 0.0139 |
 | A5: `near_inclusive = false` | 53.7485 | −0.0018 | 0.0116 | 0.0342 | 66.6877 | +0.0010 | 0.0038 | 0.0143 |
 
 Key findings from the ablations:
@@ -151,20 +151,20 @@ Official BTC DVOL futures delivery prices from `public/get_delivery_prices?index
 
 ---
 
-## 5. 53-Day Published 1 s DVOL Continuity & Microstructure (2026-10-21 to 2026-12-12)
+## 5. 65-Day Published 1 s DVOL Continuity & Microstructure (2026-10-21 to 2026-12-24)
 
-![53-Day Published 1 s DVOL Quality and Continuity](results/figures/fig4_53day_1s_diagnostics.png)
+![65-Day Published 1 s DVOL Quality and Continuity](results/figures/fig4_53day_1s_diagnostics.png)
 
-Auditing all 53 daily 1 s files (`4,556,560` BTC rows and `4,556,580` ETH rows; verified via `dvolcheck verify`) reveals four operational properties of Deribit's published feed:
+Auditing all 65 daily 1 s files (`5,589,819` BTC rows and `5,589,870` ETH rows; `11,179,689` total rows, verified via `dvolcheck verify`) reveals four operational properties of Deribit's published feed:
 
-1. **Exact 0.01 quantization:** **0** off-grid rows out of 9,113,140. Almost all 1 s bars are flat OHLC (`open = high = low = close`), with only 9 non-flat rows in BTC and 4 in ETH.
-2. **Systematic ~15.5-minute single-second drop cadence:** Excluding the retention-truncated first day (2026-10-21) and three multi-minute outages, every normal day (49/49) is missing **91–112 s (median 97)** on BTC and **90–108 s (median 98)** on ETH. Single-second gaps (5,264 BTC / 5,248 ETH) recur with a tight inter-arrival median of **933 s (BTC)** and **932 s (ETH)** (p10 = 862–867 s, p90 = 962 s) — explaining the 4–6 missing seconds observed inside both settlement hours.
+1. **Exact 0.01 quantization:** **0** off-grid rows out of 11,179,689. Almost all 1 s bars are flat OHLC (`open = high = low = close`), with only 10 non-flat rows in BTC and 5 in ETH.
+2. **Systematic ~15.5-minute single-second drop cadence:** Excluding the retention-truncated first day (2026-10-21) and four multi-minute outages, every normal day (60/60) is missing **91–114 s (median 96)** on BTC and **90–108 s (median 97)** on ETH. Single-second gaps (6,416 BTC / 6,372 ETH) recur with a tight inter-arrival median of **933 s (BTC)** and **931 s (ETH)** (p10 = 869–873 s, p90 = 960–961 s) — explaining the 4–6 missing seconds observed inside both settlement hours.
 3. **Synchronized BTC+ETH publication outages ($\ge 60$ s):**
    - `2026-11-10 09:01:04–09:32:42 UTC` (1,899 s BTC / 1,898 s ETH; 31.6 min)
    - `2026-11-20 19:28:27–21:08:26 UTC` (6,000 s BTC / 6,005 s ETH; 100.0 min)
    - `2026-11-27 09:01:04–09:28:51 UTC` (1,668 s BTC / 1,667 s ETH; 27.8 min)
-   - *Added in 2026-12-18 continuity refresh (58 days, `2026-10-21` to `2026-12-17`, `9,971,412` total rows):* `2026-12-15 09:01:14–09:40:35 UTC` (2,362 s BTC / 2,363 s ETH; 39.4 min) — confirming a recurring `09:01 UTC` synchronized maintenance window across Nov 10, Nov 27, and Dec 15.
-4. **Smoothness and 08:00 UTC expiry-roll continuity:** **94.91%** (BTC) and **95.69%** (ETH) of consecutive seconds show $|\Delta\text{DVOL}| = 0.00$; **99.75%+** move by $\le 0.01$ vol points per second. Across all 53 daily 07:59:59 → 08:00:00 UTC transitions (including weekly and monthly expiry rolls), the maximum single-second jump is **±0.01 vol points** (6 non-zero transitions on BTC, 5 on ETH).
+   - `2026-12-15 09:01:14–09:40:35 UTC` (2,362 s BTC / 2,363 s ETH; 39.4 min) — confirming a recurring `09:01 UTC` synchronized maintenance window across Nov 10, Nov 27, and Dec 15 (no additional outages occurred during Dec 18–24).
+4. **Smoothness and 08:00 UTC expiry-roll continuity:** **94.92%** (BTC) and **95.56%** (ETH) of consecutive seconds show $|\Delta\text{DVOL}| = 0.00$; **99.77%+** (BTC) and **99.88%+** (ETH) move by $\le 0.01$ vol points per second. Across all 65 daily 07:59:59 → 08:00:00 UTC transitions (including weekly and monthly expiry rolls), the maximum single-second jump is **±0.01 vol points** (6 non-zero transitions on BTC, 6 on ETH).
 
 ---
 
@@ -267,7 +267,7 @@ Both live chains and the 2026-11-25 settlement window decisively prove that Deri
 
 ![Deribit Live WebSocket L2 Depth, A2 Tick-Mode & Thin-Book Wing Audit](results/figures/fig6_l2_depth_and_wing_audit.png)
 
-To directly test the L1 thin-book hypothesis from Section 3 and evaluate `A2` (`tick` vs. `tick_steps`), we built a zero-dependency RFC 6455 WebSocket recorder and L2 replay auditor in [`src/dvolcheck/l2.py`](src/dvolcheck/l2.py) reusing `live.py`'s torn/merged NDJSON hardening (`repair_ndjson_tail`, partial-write rollback, and transparent `.ndjson.gz` reading). On **2026-12-18 (14:38:54–14:44:54 UTC)**, `dvolcheck record-l2` streamed **274 live channels** across BTC and ETH (`book.<inst>.none.10.100ms`, `trades.option.{BTC,ETH}.100ms`, `deribit_volatility_index.{btc,eth}_usd`) alongside 1 Hz REST quotes: **43,325 BTC** and **26,856 ETH** L2 snapshots, **173 BTC** and **76 ETH** live option trades, **0 reconnects**, **100.0% kept-strike L2 coverage**, stored in **8.85 MB** gzipped NDJSON (full metrics in [`results/l2_audit_summary.json`](results/l2_audit_summary.json)).
+To directly test the L1 thin-book hypothesis from Section 3 and evaluate `A2` (`tick` vs. `tick_steps`), we built a zero-dependency RFC 6455 WebSocket recorder and L2 replay auditor in [`src/dvolcheck/l2.py`](src/dvolcheck/l2.py) reusing `live.py`'s torn/merged NDJSON hardening (`repair_ndjson_tail`, partial-write rollback, and transparent `.ndjson.gz` reading). On **2026-12-18 (14:38:53–14:44:54 UTC)**, `dvolcheck record-l2` streamed **274 live channels** across BTC and ETH (`book.<inst>.none.10.100ms`, `trades.option.{BTC,ETH}.100ms`, `deribit_volatility_index.{btc,eth}_usd`) alongside 1 Hz REST quotes: **43,325 BTC** and **26,856 ETH** L2 snapshots, **173 BTC** and **76 ETH** live option trades, **0 reconnects**, **100.0% kept-strike L2 coverage**, stored in **8.84 MiB (9.27 MB)** gzipped NDJSON (full metrics in [`results/l2_audit_summary.json`](results/l2_audit_summary.json)).
 
 ### Live tracking comparison (`EMA(a, 240)` seeded from published DVOL, `t_server` alignment)
 

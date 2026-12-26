@@ -46,9 +46,19 @@ class RecipeError(ValueError):
 # --- step 2: depth price ---------------------------------------------------------------------------
 
 
+def _check_num(x, name: str) -> None:
+    if isinstance(x, bool):
+        raise RecipeError(f"{name} must be numeric, not bool {x!r}")
+    if isinstance(x, float) and not math.isfinite(x):
+        raise RecipeError(f"non-finite {name}: {x!r}")
+    if isinstance(x, decimal.Decimal) and not x.is_finite():
+        raise RecipeError(f"non-finite {name}: {x!r}")
+
+
 def _exact(x, name: str) -> Fraction:
-    if isinstance(x, float):
-        raise RecipeError(f"{name} must be exact (Fraction, int or str), not the float {x!r}")
+    if isinstance(x, (bool, float)):
+        raise RecipeError(f"{name} must be exact (Fraction, int or str), not {x!r}")
+    _check_num(x, name)
     return Fraction(x)
 
 
@@ -102,10 +112,11 @@ def depth_price(
     """
     if side not in ("bid", "ask"):
         raise RecipeError(f"side must be 'bid' or 'ask', not {side!r}")
+    _check_num(depth_volume, "depth_volume")
     if depth_volume <= 0:
         raise RecipeError(f"depth_volume must be > 0, got {depth_volume}")
-    if depth_levels < 1:
-        raise RecipeError(f"depth_levels must be >= 1, got {depth_levels}")
+    if isinstance(depth_levels, bool) or depth_levels < 1:
+        raise RecipeError(f"depth_levels must be >= 1, got {depth_levels!r}")
     tick = _exact(tick, "tick")
     price_unit = _exact(price_unit, "price_unit")
     steps = (
@@ -116,6 +127,10 @@ def depth_price(
     unit, t_fixed, steps_u = _grid(price_unit, tick, steps)
     sizes: dict[int, object] = {}
     for p, s in book.items() if isinstance(book, Mapping) else book:
+        _check_num(p, "book price")
+        _check_num(s, "book size")
+        if s < 0:
+            raise RecipeError(f"negative book size {s} at price {p}")
         if s > 0:
             if p < 0:
                 raise RecipeError(f"negative book price {p}")
@@ -156,12 +171,18 @@ def is_wide(
 
 
 def mid_depth_price(bids, asks, **depth_kwargs):
-    """Mid of depth bid and ask, or None if a side is empty, crossed (bid > ask), or the spread is wide."""
+    """Mid of depth bid and ask, or None if a side is empty, crossed (L1 or depth bid > ask), or wide."""
     wide_keys = ("bid_ratio", "max_width", "min_width")
     wide_kwargs = {k: depth_kwargs.pop(k) for k in wide_keys if k in depth_kwargs}
-    bid = depth_price(bids, "bid", **depth_kwargs)
-    ask = depth_price(asks, "ask", **depth_kwargs)
-    if bid is None or ask is None or bid > ask or is_wide(bid, ask, **wide_kwargs):
+    bid_items = list(bids.items()) if isinstance(bids, Mapping) else list(bids)
+    ask_items = list(asks.items()) if isinstance(asks, Mapping) else list(asks)
+    bid = depth_price(bid_items, "bid", **depth_kwargs)
+    ask = depth_price(ask_items, "ask", **depth_kwargs)
+    if bid is None or ask is None:
+        return None
+    best_bid = max(p for p, s in bid_items if s > 0)
+    best_ask = min(p for p, s in ask_items if s > 0)
+    if best_bid > best_ask or bid > ask or is_wide(bid, ask, **wide_kwargs):
         return None
     return (bid + ask) / 2
 
@@ -218,7 +239,8 @@ def forward(mids: Mapping, *, min_full_strikes: int = 2, fallback=None):
             denom = 1 - c + p
             if denom <= 0:
                 raise RecipeError(f"non-positive parity denominator 1 - C + P = {denom} at strike {k}")
-            fwds.append(k / denom)
+            k_num = Fraction(k) if isinstance(k, int) and not isinstance(denom, float) else k
+            fwds.append(k_num / denom)
     return sum(fwds) / len(fwds)
 
 
@@ -260,7 +282,10 @@ def strike_prices(options: Mapping, fwd, *, delta_cutoff=DELTA_CUTOFF, delta_inc
                 continue
             kept.append(price)
         if kept:
-            out.append((k, sum(kept) / len(kept)))
+            total_kept = sum(kept)
+            if isinstance(total_kept, int):
+                total_kept = Fraction(total_kept)
+            out.append((k, total_kept / len(kept)))
     return out, cutoff
 
 
@@ -279,10 +304,32 @@ def widths(strikes: Sequence) -> list:
 
 def expiry_variance(prices: Sequence, fwd, cutoff, t):
     """(2 * sum StrikePrice_i * Width_i / K_i^2 * F - (F / cutoff - 1)^2) / t, prices in coin."""
+    for val, name in ((fwd, "forward"), (cutoff, "cutoff"), (t, "time to expiry")):
+        _check_num(val, name)
+    if fwd <= 0:
+        raise RecipeError(f"forward {fwd} <= 0")
+    if cutoff <= 0:
+        raise RecipeError(f"cutoff {cutoff} <= 0")
     if t <= 0:
         raise RecipeError(f"time to expiry {t} <= 0")
     prices = sorted(prices)
     ks = [k for k, _ in prices]
+    for k, p in prices:
+        _check_num(k, "strike")
+        _check_num(p, "option price")
+        if k <= 0:
+            raise RecipeError("all strikes must be > 0")
+        if p < 0:
+            raise RecipeError(f"negative option price {p} at strike {k}")
+    if len(set(ks)) != len(ks):
+        raise RecipeError("duplicate strikes in prices")
+    use_float = any(isinstance(v, float) for v in (fwd, cutoff, t)) or any(
+        isinstance(k, float) or isinstance(p, float) for k, p in prices
+    )
+    if not use_float:
+        fwd = Fraction(fwd)
+        cutoff = Fraction(cutoff)
+        t = Fraction(t)
     total = sum(p * w / (k * k) * fwd for (k, p), w in zip(prices, widths(ks), strict=True))
     return (2 * total - (fwd / cutoff - 1) ** 2) / t
 
@@ -323,6 +370,8 @@ def select_expiries(
 
 def interpolate(t1, v1, t2, v2, *, target=Fraction(30, 365)):
     """30-day annualised variance: (t1 V1 (t2 - T) + t2 V2 (T - t1)) / (t2 - t1) / T."""
+    for val, name in ((t1, "t1"), (v1, "v1"), (t2, "t2"), (v2, "v2"), (target, "target")):
+        _check_num(val, name)
     if not t1 < t2:
         raise RecipeError(f"need t1 < t2, got {t1}, {t2}")
     if target <= 0:
@@ -332,6 +381,7 @@ def interpolate(t1, v1, t2, v2, *, target=Fraction(30, 365)):
 
 def dvol_raw(variance, *, digits: int = 50):
     """100 * sqrt(variance). Fractions go through decimal at `digits` digits and come back as Decimal."""
+    _check_num(variance, "variance")
     if variance < 0:
         raise RecipeError(f"negative variance {variance}")
     if isinstance(variance, Fraction):
@@ -349,8 +399,8 @@ def ema(values: Sequence, *, period: int = 240, form: str = "a", seed=None) -> l
     (a) recursive, alpha = 2/(period+1), seeded with `seed` (or the first value if seed is None);
     (b) weights (1-alpha)^i over the last `period` points (fewer at the start), renormalised;
     (c) recursive, alpha = 1/period."""
-    if period < 1:
-        raise RecipeError(f"period must be >= 1, got {period}")
+    if isinstance(period, bool) or period < 1:
+        raise RecipeError(f"period must be >= 1, got {period!r}")
     if form == "c":
         alpha = Fraction(1, period)
     elif form in ("a", "b"):
@@ -359,6 +409,10 @@ def ema(values: Sequence, *, period: int = 240, form: str = "a", seed=None) -> l
         raise RecipeError(f"form must be 'a', 'b' or 'c', not {form!r}")
     if form == "b" and seed is not None:
         raise RecipeError("seed is only valid for recursive EMA forms 'a' and 'c'")
+    if seed is not None:
+        _check_num(seed, "seed")
+    for x in values:
+        _check_num(x, "ema value")
     if (values and isinstance(values[0], float)) or isinstance(seed, float):
         alpha = float(alpha)
     out = []

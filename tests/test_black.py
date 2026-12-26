@@ -38,3 +38,48 @@ def test_price_parity_and_delta():
     assert black.price(1e5, 1e5, 0.6, 30 / 365, "C", unit="usd") == pytest.approx(1e5 * (2 * black.ncdf(s / 2) - 1))
     with pytest.raises(ValueError):
         black.price(fwd, F(1), sigma, F(0), "C")
+    for bad in (
+        (float("inf"), 100.0, 0.5, 0.1),
+        (100.0, float("nan"), 0.5, 0.1),
+        (True, 100, 1, 1),
+        (F(100), F(100), F("0.5"), False),
+    ):
+        with pytest.raises(ValueError):
+            black.d1_d2(*bad)
+
+
+def test_black76_parity_battery_across_regimes():
+    """Exact put-call parity, delta parity, and float agreement across 12 regimes."""
+    regimes = [
+        (F(50000), F(30000), F("0.55"), F(30, 365)),
+        (F(50000), F(50000), F("0.55"), F(30, 365)),
+        (F(50000), F(80000), F("0.55"), F(30, 365)),
+        (F(2000), F(1200), F("0.75"), F(7, 365)),
+        (F(2000), F(2000), F("0.75"), F(7, 365)),
+        (F(2000), F(3200), F("0.75"), F(7, 365)),
+        (F(90000), F(88000), F("0.20"), F(1, 365 * 24)),
+        (F(90000), F(92000), F("0.20"), F(1, 365 * 24)),
+        (F(60000), F(40000), F("2.20"), F(60, 365)),
+        (F(60000), F(120000), F("2.20"), F(60, 365)),
+        (F(3500), F(3500), F("0.15"), F(180, 365)),
+        (F("44218.51"), F(44000), F("0.671"), F(42, 365)),
+    ]
+    for fwd, k, sig, t in regimes:
+        c = black.price(fwd, k, sig, t, "C")
+        p = black.price(fwd, k, sig, t, "P")
+        dc = black.delta(fwd, k, sig, t, "C")
+        dp = black.delta(fwd, k, sig, t, "P")
+        assert c - p == 1 - k / fwd
+        assert dc - dp == 1
+        assert float(c) == pytest.approx(
+            black.price(float(fwd), float(k), float(sig), float(t), "C"), rel=1e-12, abs=1e-15
+        )
+        assert float(p) == pytest.approx(
+            black.price(float(fwd), float(k), float(sig), float(t), "P"), rel=1e-12, abs=1e-15
+        )
+        assert float(dc) == pytest.approx(
+            black.delta(float(fwd), float(k), float(sig), float(t), "C"), rel=1e-12, abs=1e-15
+        )
+        assert float(dp) == pytest.approx(
+            black.delta(float(fwd), float(k), float(sig), float(t), "P"), rel=1e-12, abs=1e-15
+        )

@@ -250,6 +250,7 @@ def snapshot_dvol_raw(
                     if (
                         b_raw is not None
                         and a_raw is not None
+                        and b_raw <= a_raw
                         and not recipe.is_wide(_num_val(b_raw, num), _num_val(a_raw, num), **sp)
                     ):
                         smap[(k, r.kind)] = "mid"
@@ -286,15 +287,36 @@ def snapshot_dvol_raw(
                 price, src = mk, "mark"
             elif price_mode == "tob_nowide":
                 if b_raw is not None and a_raw is not None:
-                    mid = (_num_val(b_raw, num) + _num_val(a_raw, num)) / 2
-                    price, src = mid, "mid"
+                    if isinstance(b_raw, bool) or isinstance(a_raw, bool):
+                        raise recipe.RecipeError(f"boolean book price ({b_raw!r}, {a_raw!r})")
+                    if (isinstance(b_raw, float) and not math.isfinite(b_raw)) or (
+                        isinstance(a_raw, float) and not math.isfinite(a_raw)
+                    ):
+                        raise recipe.RecipeError(f"non-finite book price ({b_raw!r}, {a_raw!r})")
+                    bv, av = _num_val(b_raw, num), _num_val(a_raw, num)
+                    if bv < 0 or av < 0:
+                        raise recipe.RecipeError(f"negative book price ({bv}, {av})")
+                    if bv <= av:
+                        mid = (bv + av) / 2
+                        price, src = mid, "mid"
+                    else:
+                        mid = None
+                        price, src = mk, "mark"
                 else:
                     mid = None
                     price, src = mk, "mark"
             else:
                 if b_raw is not None and a_raw is not None:
+                    if isinstance(b_raw, bool) or isinstance(a_raw, bool):
+                        raise recipe.RecipeError(f"boolean book price ({b_raw!r}, {a_raw!r})")
+                    if (isinstance(b_raw, float) and not math.isfinite(b_raw)) or (
+                        isinstance(a_raw, float) and not math.isfinite(a_raw)
+                    ):
+                        raise recipe.RecipeError(f"non-finite book price ({b_raw!r}, {a_raw!r})")
                     bv, av = _num_val(b_raw, num), _num_val(a_raw, num)
-                    mid = None if recipe.is_wide(bv, av, **sp) else (bv + av) / 2
+                    if bv < 0 or av < 0:
+                        raise recipe.RecipeError(f"negative book price ({bv}, {av})")
+                    mid = None if (bv > av or recipe.is_wide(bv, av, **sp)) else (bv + av) / 2
                 else:
                     mid = None
                 marks = (

@@ -232,3 +232,51 @@ def test_forward_interpolate_ema_edge_cases():
     assert seeded == [F(55), F(115, 2)]
     seeded_f = r.ema([60.0, 60.0], period=3, form="a", seed=50.0)
     assert seeded_f == pytest.approx([55.0, 57.5])
+
+
+def test_nonfinite_bool_and_degenerate_variance_guards():
+    with pytest.raises(r.RecipeError, match="depth_volume"):
+        r.depth_price(BIDS, "bid", depth_volume=float("nan"))
+    with pytest.raises(r.RecipeError, match="depth_volume"):
+        r.depth_price(BIDS, "bid", depth_volume=True)
+    with pytest.raises(r.RecipeError, match="depth_levels"):
+        r.depth_price(BIDS, "bid", depth_levels=True)
+    with pytest.raises(r.RecipeError, match="non-finite"):
+        r.depth_price({float("nan"): 1.0}, "bid", depth_volume=2.0)
+    with pytest.raises(r.RecipeError, match="non-finite"):
+        r.depth_price({0.1: float("inf")}, "bid", depth_volume=2.0)
+    with pytest.raises(r.RecipeError, match="bool"):
+        r.depth_price({F("0.1"): True}, "bid")
+    with pytest.raises(r.RecipeError, match="forward"):
+        r.expiry_variance([(F(90), F("0.01")), (F(100), F("0.02"))], F(0), F(100), F(1, 12))
+    with pytest.raises(r.RecipeError, match="cutoff"):
+        r.expiry_variance([(F(90), F("0.01")), (F(100), F("0.02"))], F(100), F(0), F(1, 12))
+    with pytest.raises(r.RecipeError, match="strikes must be > 0"):
+        r.expiry_variance([(F(0), F("0.01")), (F(100), F("0.02"))], F(100), F(100), F(1, 12))
+    with pytest.raises(r.RecipeError, match="non-finite"):
+        r.dvol_raw(float("nan"))
+    with pytest.raises(r.RecipeError, match="non-finite"):
+        r.dvol_raw(float("inf"))
+    with pytest.raises(r.RecipeError, match="bool"):
+        r.dvol_raw(True)
+    with pytest.raises(r.RecipeError, match="exact"):
+        r.depth_price(BIDS, "bid", tick=True)
+    with pytest.raises(r.RecipeError, match="negative book size"):
+        r.depth_price({F("0.01"): F(-1)}, "bid")
+    # Thin crossed L1 book (best_bid > best_ask) must return None even when depth walk pushes depth_bid < depth_ask
+    assert r.mid_depth_price({F("0.0110"): F("0.1")}, {F("0.0105"): F(5)}) is None
+    with pytest.raises(r.RecipeError, match="duplicate strikes"):
+        r.expiry_variance([(F(100), F("0.1")), (F(100), F("0.2")), (F(200), F("0.05"))], F(100), F(100), F(1, 12))
+    with pytest.raises(r.RecipeError, match="negative option price"):
+        r.expiry_variance([(F(90), F("-0.01")), (F(100), F("0.02"))], F(100), F(100), F(1, 12))
+    with pytest.raises(r.RecipeError, match="period"):
+        r.ema([F(50)], period=True)
+    with pytest.raises(r.RecipeError, match="non-finite"):
+        r.ema([float("nan"), 50.0])
+    with pytest.raises(r.RecipeError, match="non-finite"):
+        r.interpolate(F(1, 365), float("nan"), F(31, 365), 0.3)
+    # Direct all-int calls stay exact Fractions (no int / int float leak)
+    assert isinstance(r.forward({100: (0, 0), 110: (0, 0)}), F)
+    sp_int, _ = r.strike_prices({90: {"P": (1, F("-0.5"))}, 100: {"C": (1, F("0.5")), "P": (2, F("-0.5"))}}, 100)
+    assert all(isinstance(p, F) for _, p in sp_int)
+    assert isinstance(r.expiry_variance([(90, 1), (100, 1)], 100, 100, 1), F)
